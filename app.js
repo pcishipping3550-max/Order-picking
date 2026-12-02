@@ -200,18 +200,22 @@ const stackText = (s, i) => `Stack ${i + 1}: ${s.items.map(x => x.item + (x.box 
 // "discharge check valve 48667 and suction check valve 48679", or "check valves 48667 and 48679" when the BOM doesn't say which.
 // One part number listed QTY 2 is both of them, suction and discharge (john 2026-12-02: 48793 on OF-HD pumps); the two
 // that come off go in one parts bag with their ITEM sticker, and the bag goes to receiving.
+// When the BOM lists no cartridge valves or check valve parts, only the housings change and the valve components in the
+// old ones are reused (john 2026-12-02), so the steps say housings: h.
 const cvPair = list => list.length === 1 && list[0].qty >= 2;
-function cvPhrase(list) {
-  const side = x => /disch/i.test(x.desc || '') ? 'discharge' : /suct/i.test(x.desc || '') ? 'suction' : '';
-  if (list.length && list.every(side)) return andList(list.map(x => `${side(x)} check valve ${x.item}`));
-  if (cvPair(list)) return `the suction and discharge check valves ${list[0].item}`;
-  return (list.length === 1 ? 'check valve ' : 'check valves ') + andList(list.map(x => x.item));
+const cvParts = list => list.some(x => /cartridge|check valve parts?|valve (?:repair )?kit/i.test(x.item + ' ' + (x.desc || '')));
+const cvReuse = s => !cvParts(s.cvNew.map(k => s.items[k]));
+function cvPhrase(list, h = false) {
+  const cv = h ? 'check valve housing' : 'check valve', side = x => /disch/i.test(x.desc || '') ? 'discharge' : /suct/i.test(x.desc || '') ? 'suction' : '';
+  if (list.length && list.every(side)) return andList(list.map(x => `${side(x)} ${cv} ${x.item}`));
+  if (cvPair(list)) return `the suction and discharge ${cv}s ${list[0].item}`;
+  return (list.length === 1 ? cv + ' ' : cv + 's ') + andList(list.map(x => x.item));
 }
-const cvBack = list => cvPair(list) ? 'the bag with check valves ' + list[0].item : cvPhrase(list);
+const cvBack = (list, h) => cvPair(list) ? `the bag with check valve${h ? ' housings ' : 's '}${list[0].item}` : cvPhrase(list, h);
 function returnPhrase(s) {
   const of = k => s.returns.filter(r => kindOf(r.item) === k).map(r => r.item);
   return andList([...of('driver').map(x => 'driver ' + x), ...of('le').map(x => 'liquid end ' + x),
-    ...(of('part').length ? [s.type === 'E' ? cvBack(s.returns.filter(r => kindOf(r.item) === 'part')) : (of('part').length === 1 ? 'part ' : 'parts ') + andList(of('part'))] : []),
+    ...(of('part').length ? [s.type === 'E' ? cvBack(s.returns.filter(r => kindOf(r.item) === 'part'), cvReuse(s)) : (of('part').length === 1 ? 'part ' : 'parts ') + andList(of('part'))] : []),
     ...of('pump').map(x => 'pump ' + x)]);
 }
 
@@ -275,15 +279,17 @@ function stackSteps(t, i) {
     driverBox();
     bagLE(s.oldLE);
   } else if (s.type === 'E') {
-    const fresh = s.cvNew.map(it);
+    const fresh = s.cvNew.map(it), h = cvReuse(s), many = list => list.length > 1 || list[0].qty > 1;
     ask(s.keeper, 'pump box');
-    add('check', `Are the new check valves correct and in good working order? (${fresh.map(x => x.item).join(', ')})`, ART.cvCheck, { problemIf: 'no', lines: fresh.map(x => x.lineId) });
-    add('cvOut', `Remove ${cvPhrase(s.cvOld)} from the pump head. Keep the pieces in the order they were removed.`, ART.removeCV);
-    add('cvIn', `Install ${cvPhrase(fresh)} in the pump head.`, ART.installCV);
+    add('check', `Are the new check valve${h ? ' housings' : 's'} correct and in good working order? (${fresh.map(x => x.item).join(', ')})`, ART.cvCheck, { problemIf: 'no', lines: fresh.map(x => x.lineId) });
+    add('cvOut', `Remove ${cvPhrase(s.cvOld, h)} from the pump head. Keep the pieces in the order they were removed.`, ART.removeCV);
+    if (h) add('cvReuse', `Reuse the valve components: move the cartridge valves from the old ${many(s.cvOld) ? 'housings' : 'housing'} ${andList(s.cvOld.map(x => x.item))} into the new ${many(fresh) ? 'housings' : 'housing'} ${andList(fresh.map(x => x.item))}.`, ART.moveCV);
+    add('cvIn', `Install ${cvPhrase(fresh, h)} in the pump head.`, ART.installCV);
     add('arrows', 'Make sure all the arrows are pointing in the correct direction when assembling. The arrow on the pump head indicates which way the arrows on the individual pieces will point.', ART.arrows);
     labels();
     add('box', `Place pump ${model} back in its box, with the rest of its parts.`, ART.boxBack);
-    add('bag', cvPair(s.cvOld) ? `Put the ${itemText(s.cvOld[0])} ITEM sticker on a parts bag and put both check valves ${s.cvOld[0].item} in the bag.` : s.cvOld.length === 1 ? `Place check valve ${s.cvOld[0].item} in a parts bag with its ITEM sticker.` : `Place check valves ${andList(s.cvOld.map(x => x.item))} in separate parts bags, each with its ITEM sticker.`, ART.bagCV);
+    const cv = h ? 'check valve housing' : 'check valve';
+    add('bag', cvPair(s.cvOld) ? `Put the ${itemText(s.cvOld[0])} ITEM sticker on a parts bag and put both ${cv}s ${s.cvOld[0].item} in the bag.` : s.cvOld.length === 1 ? `Place ${cv} ${s.cvOld[0].item} in a parts bag with its ITEM sticker.` : `Place ${cv}s ${andList(s.cvOld.map(x => x.item))} in separate parts bags, each with its ITEM sticker.`, ART.bagCV);
   } else if (s.type === 'F') {
     ask(s.keeper, 'pump box');
     for (const v of s.valves.map(it)) add('check', `Is ${valveName(v)} ${v.item} correct and in good working order?`, ART.check(v), { problemIf: 'no', lines: [v.lineId] });
@@ -602,6 +608,7 @@ const ART = {
   valveBox: u('mfv', 14, 26, .45) + ar(90, 48, 124, 48) + u('pbox', 134, 20, .65),
   removeCV: u('pumpx', 10, 16, .5) + ar(100, 46, 128, 46) + u('cv', 136, 8, .8) + '<text class="a-ts" x="162" y="24">Discharge</text>' + u('cv', 136, 50, .8) + '<text class="a-ts" x="162" y="66">Suction</text>',
   installCV: u('cv', 14, 8, .8) + u('cv', 14, 50, .8) + ar(48, 46, 76, 46) + u('pump', 86, 16, .44),
+  moveCV: u('cv', 30, 8, .8) + u('cv', 30, 50, .8) + ar(80, 46, 128, 46) + u('cv', 150, 8, .8) + u('cv', 150, 50, .8),
   arrows: u('le', 60, 6, .62) + u('cv', 150, 10, .8) + u('cv', 150, 50, .8),
   bagCV: u('cv', 8, 26, .7) + u('cv', 30, 26, .7) + ar(54, 48, 74, 48) + u('bag', 80, 14, .8) + u('item', 84, 38, .5) + u('bag', 142, 14, .8) + u('item', 146, 38, .5),
   missing: u('q', 91, 24),
