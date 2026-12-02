@@ -121,7 +121,8 @@ function draftProblem(d) {
 // against its box, and the label pages are printed and taped on. Then each stack runs the steps of its type.
 const POWER = { 1: '115V', 2: '230V US', 3: '230V DIN', 5: 'UK 240V', 6: 'Australia 250V', 7: 'Swiss 230V' }; // by the drive's last digit
 const lead = s => (String(s || '').trim().toUpperCase().match(/^[A-Z]{1,3}\d{3}/) || [''])[0]; // the drive of a model: AD851 of AD851-832SI
-const powerOf = model => POWER[lead(model).slice(-1)] || '';
+// The OF pumps, custom versions such as OF-HD-PC, are all PD041 drivers (john 2026-12-02).
+const powerOf = model => POWER[(/^OF-/i.test(String(model || '').trim()) ? 'PD041' : lead(model)).slice(-1)] || '';
 // LMI part numbers tell the kind of part: LE-832SI a liquid end, AD851 a driver, 57706 a valve or check valve, and
 // anything else a pump (AD851938SI, PD751832SI, C13120PB).
 function kindOf(item) {
@@ -131,7 +132,7 @@ function kindOf(item) {
 const KIND = { le: 'liquid end', part: 'part', driver: 'driver', pump: 'pump' };
 const leOf = pump => { const rest = String(pump || '').trim().toUpperCase().slice(lead(pump).length).replace(/^-/, ''); return rest ? 'LE-' + rest : ''; };
 // john's short form of a serial number: the last 3 digits before the dash and what follows (26105217240-2 is 240-2).
-const shortSerial = s => { const m = /(\d{3})(-\w+)?$/.exec(String(s || '').trim()); return m ? m[1] + (m[2] || '') : String(s || '').trim(); };
+const shortSerial = s => { const m = /(\d{3})((?:-\w+)*)$/.exec(String(s || '').trim()); return m ? m[1] + m[2] : String(s || '').trim(); }; // 240-2, 166-01-01-0529
 const serialsOf = l => l.serials || ((/Serial numbers? ([^·]+)$/.exec(l.desc || '') || [])[1] || '').split(',').map(x => x.trim()).filter(Boolean);
 const sameSerial = (a, b) => String(a).replace(/\s+/g, '').toUpperCase() === String(b).replace(/\s+/g, '').toUpperCase();
 const valveName = x => /\b4FV\b|four.?function|4.?function/i.test(x.desc || '') ? 'four function valve' : /\bMFV\b|multi.?function/i.test(x.desc || '') ? 'multifunction valve' : 'valve';
@@ -197,15 +198,20 @@ const typeName = s => ({ A: 'Pump + liquid end', B: 'Driver + liquid end', C: 'D
 const stackText = (s, i) => `Stack ${i + 1}: ${s.items.map(x => x.item + (x.box || x.serial ? ' ' + shortSerial(x.box || x.serial) : '')).join(' + ')}`;
 
 // "discharge check valve 48667 and suction check valve 48679", or "check valves 48667 and 48679" when the BOM doesn't say which.
+// One part number listed QTY 2 is both of them, suction and discharge (john 2026-12-02: 48793 on OF-HD pumps); the two
+// that come off go in one parts bag with their ITEM sticker, and the bag goes to receiving.
+const cvPair = list => list.length === 1 && list[0].qty >= 2;
 function cvPhrase(list) {
   const side = x => /disch/i.test(x.desc || '') ? 'discharge' : /suct/i.test(x.desc || '') ? 'suction' : '';
   if (list.length && list.every(side)) return andList(list.map(x => `${side(x)} check valve ${x.item}`));
+  if (cvPair(list)) return `the suction and discharge check valves ${list[0].item}`;
   return (list.length === 1 ? 'check valve ' : 'check valves ') + andList(list.map(x => x.item));
 }
+const cvBack = list => cvPair(list) ? 'the bag with check valves ' + list[0].item : cvPhrase(list);
 function returnPhrase(s) {
   const of = k => s.returns.filter(r => kindOf(r.item) === k).map(r => r.item);
   return andList([...of('driver').map(x => 'driver ' + x), ...of('le').map(x => 'liquid end ' + x),
-    ...(of('part').length ? [s.type === 'E' ? cvPhrase(s.returns.filter(r => kindOf(r.item) === 'part')) : (of('part').length === 1 ? 'part ' : 'parts ') + andList(of('part'))] : []),
+    ...(of('part').length ? [s.type === 'E' ? cvBack(s.returns.filter(r => kindOf(r.item) === 'part')) : (of('part').length === 1 ? 'part ' : 'parts ') + andList(of('part'))] : []),
     ...of('pump').map(x => 'pump ' + x)]);
 }
 
@@ -277,7 +283,7 @@ function stackSteps(t, i) {
     add('arrows', 'Make sure all the arrows are pointing in the correct direction when assembling. The arrow on the pump head indicates which way the arrows on the individual pieces will point.', ART.arrows);
     labels();
     add('box', `Place pump ${model} back in its box, with the rest of its parts.`, ART.boxBack);
-    add('bag', s.cvOld.length === 1 ? `Place check valve ${s.cvOld[0].item} in a parts bag with its ITEM sticker.` : `Place check valves ${andList(s.cvOld.map(x => x.item))} in separate parts bags, each with its ITEM sticker.`, ART.bagCV);
+    add('bag', cvPair(s.cvOld) ? `Put the ${itemText(s.cvOld[0])} ITEM sticker on a parts bag and put both check valves ${s.cvOld[0].item} in the bag.` : s.cvOld.length === 1 ? `Place check valve ${s.cvOld[0].item} in a parts bag with its ITEM sticker.` : `Place check valves ${andList(s.cvOld.map(x => x.item))} in separate parts bags, each with its ITEM sticker.`, ART.bagCV);
   } else if (s.type === 'F') {
     ask(s.keeper, 'pump box');
     for (const v of s.valves.map(it)) add('check', `Is ${valveName(v)} ${v.item} correct and in good working order?`, ART.check(v), { problemIf: 'no', lines: [v.lineId] });

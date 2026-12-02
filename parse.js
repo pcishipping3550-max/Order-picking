@@ -178,7 +178,9 @@
     t.service = t.service.trim();
     // pi: the product a line goes into, since one BOM can make several products with the same name (11231963)
     t.products.forEach((p, pi) => {
-      p.kind = /\bCONV\b/i.test(p.item + ' ' + p.desc) ? 'conversion' : 'assembly';
+      // A part with a serial number is an item being changed into a new model (john 2026-12-02: OF-HD-NP becomes
+      // OF-HD-PC), so that BOM runs as a conversion too, with its label page, even without CONV in its name.
+      p.kind = /\bCONV\b/i.test(p.item + ' ' + p.desc) || p.components.some(c => c.qty > 0 && (c.serials || []).length) ? 'conversion' : 'assembly';
       p.returns = p.components.filter(c => c.qty < 0).map(c => ({ item: c.item, desc: c.desc, bin: c.bin, qty: -c.qty }));
       for (const c of p.components.filter(c => c.qty > 0)) t.lines.push({ item: c.item, desc: c.desc, bin: c.bin, binQty: c.binQty, serials: c.serials, qty: c.qty, product: p.item, pi });
       delete p.components;
