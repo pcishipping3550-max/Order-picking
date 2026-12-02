@@ -6,6 +6,8 @@
   const isQty = s => /^-?\d{1,3}(?:,\d{3})+(?:\.\d+)?$|^-?\d+(?:\.\d+)?$/.test(clean(s));
   const toQty = s => Number(clean(s).replace(/,/g, ''));
   const isItem = s => /^[A-Z0-9][A-Z0-9 ._\/#-]*$/i.test(clean(s)) && /\d/.test(s) && clean(s).length <= 40;
+  // A BOM's assembly can have a part number with no digit, capitals joined by dashes: OF-HD-PC (11239300).
+  const isCode = s => /^[A-Z]{1,10}(?:-[A-Z]{1,10})+$/.test(clean(s));
 
   // Group text pieces into visual rows, left to right. Emailed tickets draw some text twice in the same spot, a hidden
   // white copy first and the visible text over it, so only the last piece drawn at a spot is kept.
@@ -128,8 +130,12 @@
           const level = r.items.find(i => /^Level:$/i.test(clean(i.text)));
           if (level) {
             const num = r.items.find(i => i.x >= col.item[0] && i.x < col.item[1]); // the part number, in the Item ID column
+            const lv = clean((r.items.find(i => i.x > level.x + 20 && i.x < 200) || {}).text);
+            // A multi-level BOM lists what a part is made of as levels 2-1, 2-2 under part 2 (11239300). That part
+            // comes already made, from its own bins, so those rows are left out up to the next part.
+            if (/^\d+-\d/.test(lv)) { comp = cur = null; continue; }
             if (num && product) {
-              comp = { item: clean(num.text), desc: '', bin: '', qty: 0, level: Number(clean((r.items.find(i => i.x > level.x + 20 && i.x < 200) || {}).text)) || 0 };
+              comp = { item: clean(num.text), desc: '', bin: '', qty: 0, level: Number(lv) || 0 };
               product.components.push(comp);
             }
             cur = comp;
@@ -142,7 +148,7 @@
           }
         }
 
-        const item = r.items.find(i => i.x >= col.item[0] && i.x < col.item[1] && isItem(i.text));
+        const item = r.items.find(i => i.x >= col.item[0] && i.x < col.item[1] && (isItem(i.text) || (isBom && isCode(i.text))));
         const qty = r.items.find(i => i.x >= col.qty[0] && i.x < col.qty[1] && isQty(i.text));
         if (item && qty) {
           if (serviceMode) { t.service += clean(item.text) + '\n'; cur = null; continue; }
