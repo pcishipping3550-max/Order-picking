@@ -181,7 +181,13 @@
       // A part with a serial number is an item being changed into a new model (john 2026-12-02: OF-HD-NP becomes
       // OF-HD-PC), so that BOM runs as a conversion too, with its label page, even without CONV in its name.
       p.kind = /\bCONV\b/i.test(p.item + ' ' + p.desc) || p.components.some(c => c.qty > 0 && (c.serials || []).length) ? 'conversion' : 'assembly';
-      p.returns = p.components.filter(c => c.qty < 0).map(c => ({ item: c.item, desc: c.desc, bin: c.bin, qty: -c.qty }));
+      // Every minus line goes back to inventory, except a minus liquid end with the same number as the finished pump's
+      // (LE-832SI on AD251-832SI): that one ships on the pump (john 2026-12-03, order 11239431, entered as -1).
+      const bare = s => String(s || '').toUpperCase().replace(/[^A-Z0-9]/g, ''), model = labelDefaults(p).model.toUpperCase();
+      const drive = (model.match(/^[A-Z]{1,3}\d{3}/) || [''])[0], head = drive ? bare(model.slice(drive.length)) : '';
+      const onPump = p.kind === 'conversion' && head ? 'LE' + head : '';
+      p.returns = p.components.filter(c => c.qty < 0 && !(onPump && bare(c.item) === onPump))
+        .map(c => ({ item: c.item, desc: c.desc, bin: c.bin, qty: -c.qty }));
       for (const c of p.components.filter(c => c.qty > 0)) t.lines.push({ item: c.item, desc: c.desc, bin: c.bin, binQty: c.binQty, serials: c.serials, qty: c.qty, product: p.item, pi });
       delete p.components;
     });
