@@ -123,7 +123,28 @@ const POWER = { 1: '115V', 2: '230V US', 3: '230V DIN', 5: 'UK 240V', 6: 'Austra
 // the drive of a model: AD851 of AD851-832SI or AD851634VI, and 4 digits before a dash in the TD series (TD0951 of TD0951-566VI)
 const lead = s => (String(s || '').trim().toUpperCase().match(/^[A-Z]{1,3}\d{4}(?=-|$)|^[A-Z]{1,3}\d{3}/) || [''])[0];
 // The OF pumps, custom versions such as OF-HD-PC, are all PD041 drivers (john 2026-12-02).
-const powerOf = model => POWER[(/^OF-/i.test(String(model || '').trim()) ? 'PD041' : lead(model)).slice(-1)] || '';
+// TD pumps' max current, to the right of the volts (john 2026-12-11, TD only), from the TD manual: output codes 2, 4 and 5
+// (the digit before the power digit: TD0951) draw 0.69 A at 115V and 0.35 A at 230V, output code 3 0.45 A and 0.23 A.
+// The papers for the other series give no amps.
+const ampsOf = model => { const m = /^TD\d{2}([2-5])(\d)$/.exec(lead(model)); return m && POWER[m[2]] ? (m[1] === '3' ? ['0.45', '0.23'] : ['0.69', '0.35'])[m[2] === '1' ? 0 : 1] + 'A' : ''; };
+const powerOf = model => { const v = POWER[(/^OF-/i.test(String(model || '').trim()) ? 'PD041' : lead(model)).slice(-1)] || '', a = v && ampsOf(model); return a ? v + ' ' + a : v; };
+// Max flow and pressure by series and output code (the digit before the power digit: AD851, TD0951), as the LMI price
+// book (2026) gives them, for a label page whose BOM doesn't (john 2026-12-11). [GPH, psi, AutoPrime GPH]
+const RATING = {
+  PD: { 1: ['0.25', '450'], 4: ['0.68', '250', '0.20'], 5: ['1.1', '110', '0.75'], 6: ['2.0', '50', '1.75'] },
+  AD: { 1: ['0.21', '250', '0.15'], 4: ['0.5', '250', '0.33'], 5: ['1.0', '110', '0.8'], 6: ['2.0', '50', '1.8'] },
+  B: { 1: ['1.6', '150'], 2: ['2.5', '100'], 3: ['4.5', '50'], 4: ['7.0', '30'] },
+  C: { 0: ['1.3', '300'], 1: ['2.5', '150'], 2: ['4.0', '100'], 3: ['8.0', '60'], 4: ['20', '25'], 6: ['4', '175'], 7: ['10', '80'], 8: ['25', '30'] },
+  E: { 0: ['1.3', '300'], 1: ['2.5', '150'], 2: ['4.0', '100'], 3: ['8.0', '60'], 4: ['20', '25'] },
+  TD: { 2: ['2.5', '250'], 3: ['4.0', '150'], 4: ['10.0', '100'], 5: ['16.0', '75'] }
+};
+// A liquid end whose code starts with A (A30AI) is AutoPrime, with its own lower flow where the price book gives one.
+function ratingOf(model) {
+  const s = String(model || '').trim().toUpperCase(), d = lead(s), m = /^([A-Z]+)\d*(\d)\d$/.exec(d), r = m && (RATING[m[1]] || {})[m[2]];
+  if (!r) return {};
+  const gph = /^-?A/.test(s.slice(d.length)) && r[2] ? r[2] : r[0];
+  return { gph, psi: r[1], lph: P.toLph(gph), bar: P.toBar(r[1]) };
+}
 // LMI part numbers tell the kind of part: LE-832SI a liquid end, AD851 or TD1051 a driver, 57706 a valve or check valve, and
 // anything else a pump (AD851938SI, PD751832SI, C13120PB).
 function kindOf(item) {
@@ -330,25 +351,25 @@ const mismatches = t => t.conv && t.conv.v ? t.conv.stacks.flatMap(s => s.items.
 
 // The label pages: one for each finished pump (its ITEM sticker is a part that came off, blank when none), one for
 // each driver that goes back, with the serial of the pump it came from, and one more ITEM sticker page for each other
-// part that came off. A pump swap's pump going back gets a page with its driver's serial; the BOM gives no flow rate or
-// pressure for it. Changes made with Change are kept by the page's key.
+// part that came off. A pump swap's pump going back gets a page with its driver's serial. Flow rate and pressure the BOM
+// doesn't give come from the price book (ratingOf). Changes made with Change are kept by the page's key.
 const LABEL_KEYS = ['model', 'serial', 'power', 'gph', 'psi', 'lph', 'bar', 'item'];
 const itemText = r => r ? r.item + (r.qty > 1 ? ' QTY ' + fmtQty(r.qty) : '') : '';
 function labelPages(t) {
   const pages = [], edits = t.conv.edits || {};
   t.conv.stacks.forEach((s, i) => {
-    const d = P.labelDefaults(t.products[s.pi] || { item: s.model }), keep = s.items[s.keeper], donor = s.items[s.donor];
+    const bom = P.labelDefaults(t.products[s.pi] || { item: s.model }), d = bom.gph || bom.psi ? bom : ratingOf(s.model), keep = s.items[s.keeper], donor = s.items[s.donor];
     const serialOf = x => x ? x.box || x.serial : '', on = x => x ? `${KIND[kindOf(x.item)]} ${x.item}${serialOf(x) ? ' ' + shortSerial(serialOf(x)) : ''}` : 'the pump';
     const stickers = s.returns.filter(r => kindOf(r.item) !== 'driver' && kindOf(r.item) !== 'pump');
-    pages.push({ key: `${i}:pump`, stack: i, model: s.model, serial: serialOf(keep), power: powerOf(s.model), gph: d.gph, psi: d.psi, lph: d.lph, bar: d.bar, item: itemText(stickers[0]), to: on(keep) });
+    pages.push({ key: `${i}:pump`, stack: i, model: s.model, serial: serialOf(keep), power: powerOf(s.model), gph: d.gph || '', psi: d.psi || '', lph: d.lph || '', bar: d.bar || '', item: itemText(stickers[0]), to: on(keep) });
     stickers.slice(1).forEach((r, k) => pages.push({ key: `${i}:item${k + 1}`, stack: i, model: '', serial: '', power: '', gph: '', psi: '', lph: '', bar: '', item: itemText(r), to: on(keep) }));
-    // a returned driver's flow rate and pressure: its own line when it gives them, else the pump it came off
+    // a returned driver's flow rate and pressure: its own line when it gives them, else the pump it came off, else the price book
     const rated = x => x ? P.labelDefaults({ item: x.item || '', desc: x.desc || '' }) : {};
     s.returns.filter(r => kindOf(r.item) === 'driver').forEach((r, k) => {
-      const f = [r, donor].map(rated).find(x => x.gph || x.psi) || {};
+      const f = [r, donor].map(rated).find(x => x.gph || x.psi) || ratingOf(r.item);
       pages.push({ key: `${i}:driver${k}`, stack: i, model: r.item, serial: serialOf(donor), power: powerOf(r.item), gph: f.gph || '', psi: f.psi || '', lph: f.lph || '', bar: f.bar || '', item: '', to: on(donor || keep) });
     });
-    if (s.retPump) pages.push({ key: `${i}:back`, stack: i, model: s.retPump, serial: serialOf(donor), power: powerOf(s.retPump), gph: '', psi: '', lph: '', bar: '', item: '', to: on(donor || keep) });
+    if (s.retPump) { const f = ratingOf(s.retPump); pages.push({ key: `${i}:back`, stack: i, model: s.retPump, serial: serialOf(donor), power: powerOf(s.retPump), gph: f.gph || '', psi: f.psi || '', lph: f.lph || '', bar: f.bar || '', item: '', to: on(donor || keep) }); }
   });
   return pages.map(pg => ({ ...pg, ...(edits[pg.key] || {}) }));
 }
