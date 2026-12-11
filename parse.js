@@ -8,6 +8,8 @@
   const isItem = s => /^[A-Z0-9][A-Z0-9 ._\/#-]*$/i.test(clean(s)) && /\d/.test(s) && clean(s).length <= 40;
   // A BOM's assembly can have a part number with no digit, capitals joined by dashes: OF-HD-PC (11239300).
   const isCode = s => /^[A-Z]{1,10}(?:-[A-Z]{1,10})+$/.test(clean(s));
+  // A pump's drive: letters and 3 digits (AD851 of AD851-935SI or AD851634VI), or 4 before a dash (TD0951 of TD0951-566VI).
+  const driveOf = s => (String(s || '').trim().toUpperCase().match(/^[A-Z]{1,3}\d{4}(?=-|$)|^[A-Z]{1,3}\d{3}/) || [''])[0];
 
   // Group text pieces into visual rows, left to right. Emailed tickets draw some text twice in the same spot, a hidden
   // white copy first and the visible text over it, so only the last piece drawn at a spot is kept.
@@ -185,10 +187,19 @@
       // the pump itself (AD851 or LE-935SI on AD851-935SI). Those lines are the product's breakdown, not real items, so
       // they get no label page and no steps (john 2026-12-03 and 2026-12-08, orders 11239431 and 11217912).
       const bare = s => String(s || '').toUpperCase().replace(/[^A-Z0-9]/g, ''), model = labelDefaults(p).model.toUpperCase();
-      const drive = (model.match(/^[A-Z]{1,3}\d{3}/) || [''])[0], head = drive ? bare(model.slice(drive.length)) : '';
+      const drive = driveOf(model), head = drive ? bare(model.slice(drive.length)) : '';
       const own = p.kind === 'conversion' && head ? [drive, 'LE' + head, bare(model)] : [];
       p.returns = p.components.filter(c => c.qty < 0 && !own.includes(bare(c.item)))
         .map(c => ({ item: c.item, desc: c.desc, bin: c.bin, qty: -c.qty }));
+      // A pump swap (john 2026-12-11, order 10914435): two whole pumps make the finished one and nothing is listed with
+      // a minus. The finished pump takes one pump's driver and the other's liquid end; the driver and liquid end left
+      // over go back to inventory together, as a pump (TD0951-566VI from TD0951-562NI and TD1051-566VI: TD1051-562NI).
+      const plus = p.components.filter(c => c.qty > 0), headOf = c => bare(c.item).slice(driveOf(c.item).length);
+      if (p.kind === 'conversion' && head && !p.components.some(c => c.qty < 0) && plus.length === 2
+        && plus.every(c => driveOf(c.item) && headOf(c) && !/^LE/i.test(c.item) && c.qty === p.qty)) {
+        const keeper = plus.find(c => driveOf(c.item) === drive && headOf(c) !== head), donor = plus.find(c => headOf(c) === head && driveOf(c.item) !== drive);
+        if (keeper && donor) p.returns = [{ item: driveOf(donor.item) + '-' + headOf(keeper), desc: '', bin: '', qty: p.qty, made: true }];
+      }
       for (const c of p.components.filter(c => c.qty > 0)) t.lines.push({ item: c.item, desc: c.desc, bin: c.bin, binQty: c.binQty, serials: c.serials, qty: c.qty, product: p.item, pi });
       delete p.components;
     });

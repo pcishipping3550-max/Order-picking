@@ -120,14 +120,15 @@ function draftProblem(d) {
 // Before anything is opened, the parts are stacked (one stack per finished pump), each serial number is checked
 // against its box, and the label pages are printed and taped on. Then each stack runs the steps of its type.
 const POWER = { 1: '115V', 2: '230V US', 3: '230V DIN', 5: 'UK 240V', 6: 'Australia 250V', 7: 'Swiss 230V' }; // by the drive's last digit
-const lead = s => (String(s || '').trim().toUpperCase().match(/^[A-Z]{1,3}\d{3}/) || [''])[0]; // the drive of a model: AD851 of AD851-832SI
+// the drive of a model: AD851 of AD851-832SI or AD851634VI, and 4 digits before a dash in the TD series (TD0951 of TD0951-566VI)
+const lead = s => (String(s || '').trim().toUpperCase().match(/^[A-Z]{1,3}\d{4}(?=-|$)|^[A-Z]{1,3}\d{3}/) || [''])[0];
 // The OF pumps, custom versions such as OF-HD-PC, are all PD041 drivers (john 2026-12-02).
 const powerOf = model => POWER[(/^OF-/i.test(String(model || '').trim()) ? 'PD041' : lead(model)).slice(-1)] || '';
-// LMI part numbers tell the kind of part: LE-832SI a liquid end, AD851 a driver, 57706 a valve or check valve, and
+// LMI part numbers tell the kind of part: LE-832SI a liquid end, AD851 or TD1051 a driver, 57706 a valve or check valve, and
 // anything else a pump (AD851938SI, PD751832SI, C13120PB).
 function kindOf(item) {
   const s = String(item || '').trim().toUpperCase();
-  return /^LE[-\s]?\w/.test(s) ? 'le' : /^\d{4,6}(-\w+)?$/.test(s) ? 'part' : /^[A-Z]{1,3}\d{3}$/.test(s) ? 'driver' : 'pump';
+  return /^LE[-\s]?\w/.test(s) ? 'le' : /^\d{4,6}(-\w+)?$/.test(s) ? 'part' : /^[A-Z]{1,3}\d{3,4}$/.test(s) ? 'driver' : 'pump';
 }
 const KIND = { le: 'liquid end', part: 'part', driver: 'driver', pump: 'pump' };
 const leOf = pump => { const rest = String(pump || '').trim().toUpperCase().slice(lead(pump).length).replace(/^-/, ''); return rest ? 'LE-' + rest : ''; };
@@ -162,7 +163,7 @@ function planStacks(t) {
     const units = Math.max(1, Math.round(p.qty)), lines = linesOf(t, pi), model = P.labelDefaults(p).model;
     for (let u = 0; u < units; u++) {
       const items = lines.map(l => ({ lineId: l.id, item: l.item, desc: l.desc, qty: l.qty / units, serial: serialsOf(l)[u] || '', box: '', ok: false }));
-      const returns = (p.returns || []).map(r => ({ item: r.item, desc: r.desc || '', qty: r.qty / units }));
+      const returns = (p.returns || []).map(r => ({ item: r.item, desc: r.desc || '', qty: r.qty / units, ...(r.made ? { made: true } : {}) }));
       stacks.push({ pi, model, items, returns, ...classify(items, returns, model) });
     }
   });
@@ -172,13 +173,14 @@ const newConv = t => ({ v: 2, step: 0, stacks: planStacks(t), edits: {}, printed
 
 // The type of conversion, from what goes in and what comes off: A pump + liquid end, B driver + liquid end, C driver +
 // pump, D pump + pump, E pump + check valves, F pump + valve (or nothing but labels), X anything else. keeper is the
-// item whose driver the finished pump keeps, donor the pump that gives its liquid end.
+// item whose driver the finished pump keeps, donor the pump that gives its liquid end. retPump: in a pump swap (a D with
+// nothing listed with a minus, john 2026-12-11) the donor's driver and the keeper's liquid end go back together as a pump.
 function classify(items, returns, model) {
   const idx = k => items.map((x, i) => kindOf(x.item) === k ? i : -1).filter(i => i >= 0);
   const back = k => returns.filter(r => kindOf(r.item) === k).map(r => r.item);
   const drivers = idx('driver'), pumps = idx('pump'), les = idx('le'), parts = idx('part');
   const first = [pumps[0], drivers[0], 0].find(i => i != null);
-  const c = { type: 'X', keeper: first, donor: -1, le: les.length ? les[0] : -1, valves: [], cvNew: [], cvOld: [], oldLE: back('le')[0] || '', retDriver: back('driver')[0] || '' };
+  const c = { type: 'X', keeper: first, donor: -1, le: les.length ? les[0] : -1, valves: [], cvNew: [], cvOld: [], oldLE: back('le')[0] || '', retDriver: back('driver')[0] || '', retPump: (returns.find(r => r.made) || {}).item || '' };
   if (drivers.length === 1 && les.length === 1 && !pumps.length) Object.assign(c, { type: 'B', keeper: drivers[0] });
   else if (drivers.length === 1 && pumps.length === 1 && !les.length) Object.assign(c, { type: 'C', keeper: drivers[0], donor: pumps[0] });
   else if (pumps.length === 2 && !drivers.length && !les.length) {
@@ -228,7 +230,9 @@ function stackSteps(t, i) {
   const ask = (k, what) => add('check', `Are all contents in the ${what} correct and in good working order? (${it(k).item})`, ART.check(it(k)), { problemIf: 'no', lines: [it(k).lineId] });
   const removeLE = (l, d) => add('removeLE', `Remove the screws and liquid end ${l} from driver ${d}. Keep the screws and hose kit with the liquid end. The control cable stays with the driver.`, ART.removeLE);
   const guide = () => add('guide', 'Find the diaphragm installation guide in the product manual.', ART.guide);
-  const labels = () => s.retDriver
+  const labels = () => s.retPump
+    ? add('labelsOn', `Install the labels from each label page: ${model} on the pump and its box, ${s.retPump} on the pump and its box.`, ART.labels2)
+    : s.retDriver
     ? add('labelsOn', `Install the labels from each label page: ${model} on the pump and its box, ${s.retDriver} on the driver and its box.`, ART.labels2)
     : add('labelsOn', `Install the ${model} labels from the label page on the pump and its box.`, ART.labels1);
   const bagLE = l => {
@@ -274,10 +278,11 @@ function stackSteps(t, i) {
     add('diaphragmOut2', `Remove the diaphragm from driver ${s.retDriver} and keep it with liquid end ${moving}.`, ART.removeDia);
     guide();
     add('install', `Install liquid end ${moving} and its diaphragm on driver ${d}.`, ART.install, { charts: true });
+    if (s.retPump) add('install2', `Install liquid end ${s.oldLE} and its diaphragm on driver ${s.retDriver}.`, ART.install, { charts: true });
     labels();
     add('box', `Place pump ${model} in the ${keep.item} box, with the hose kit and any remaining parts that came with liquid end ${moving}.`, ART.boxPump);
-    driverBox();
-    bagLE(s.oldLE);
+    if (s.retPump) add('box2', `Place pump ${s.retPump} in the ${donor.item} box, with the hose kit and any remaining parts that came with liquid end ${s.oldLE}.`, ART.boxPump);
+    else { driverBox(); bagLE(s.oldLE); }
   } else if (s.type === 'E') {
     const fresh = s.cvNew.map(it), h = cvReuse(s), many = list => list.length > 1 || list[0].qty > 1;
     ask(s.keeper, 'pump box');
@@ -325,7 +330,8 @@ const mismatches = t => t.conv && t.conv.v ? t.conv.stacks.flatMap(s => s.items.
 
 // The label pages: one for each finished pump (its ITEM sticker is a part that came off, blank when none), one for
 // each driver that goes back, with the serial of the pump it came from, and one more ITEM sticker page for each other
-// part that came off. Changes made with Change are kept by the page's key.
+// part that came off. A pump swap's pump going back gets a page with its driver's serial; the BOM gives no flow rate or
+// pressure for it. Changes made with Change are kept by the page's key.
 const LABEL_KEYS = ['model', 'serial', 'power', 'gph', 'psi', 'lph', 'bar', 'item'];
 const itemText = r => r ? r.item + (r.qty > 1 ? ' QTY ' + fmtQty(r.qty) : '') : '';
 function labelPages(t) {
@@ -342,6 +348,7 @@ function labelPages(t) {
       const f = [r, donor].map(rated).find(x => x.gph || x.psi) || {};
       pages.push({ key: `${i}:driver${k}`, stack: i, model: r.item, serial: serialOf(donor), power: powerOf(r.item), gph: f.gph || '', psi: f.psi || '', lph: f.lph || '', bar: f.bar || '', item: '', to: on(donor || keep) });
     });
+    if (s.retPump) pages.push({ key: `${i}:back`, stack: i, model: s.retPump, serial: serialOf(donor), power: powerOf(s.retPump), gph: '', psi: '', lph: '', bar: '', item: '', to: on(donor || keep) });
   });
   return pages.map(pg => ({ ...pg, ...(edits[pg.key] || {}) }));
 }
