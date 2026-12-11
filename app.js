@@ -930,7 +930,8 @@ async function labelTemplateBytes() {
   const r = await fetch('label-template.pdf'); if (!r.ok) throw Error(); return r.arrayBuffer();
 }
 
-// The label sheet for one converted pump. The two big labels get barcodes of the model and serial.
+// The label sheet for one converted pump. The two big labels get barcodes of the model and serial, the ITEM sticker one
+// of the part number.
 async function labelSheet(c) {
   const pdf = await PDFLib.PDFDocument.load(await labelTemplateBytes()), form = pdf.getForm(), val = k => String(c[k] == null ? '' : c[k]).trim();
   for (const n of ['1', '2', '3']) { form.getTextField('MODEL ' + n).setText(val('model')); form.getTextField('SERIAL ' + n).setText(val('serial')); }
@@ -940,11 +941,14 @@ async function labelSheet(c) {
   for (const name of ['MODEL 2', 'SERIAL 2', 'MODEL 3', 'SERIAL 3']) barcodeBeside(pdf.getPage(0), form, name, 470);
   // The order and pick ticket numbers, small, on each outside sticker that has something on it (john 2026-11-25):
   // along the bottom of the ITEM sticker and beside SERIAL# on both big labels. The pump's own small label gets none.
+  const page = pdf.getPage(0), font = await pdf.embedFont(PDFLib.StandardFonts.Helvetica);
+  let free = 470; // how far the bottom row of the ITEM sticker is free
   if (val('order') || val('ticket')) {
-    const page = pdf.getPage(0), font = await pdf.embedFont(PDFLib.StandardFonts.Helvetica), at = y => trackCodes(page, font, val('order'), val('ticket'), 470, y);
-    if (item) at(418.7);
+    const at = y => trackCodes(page, font, val('order'), val('ticket'), 470, y);
+    if (item) free = at(418.7);
     if (val('model') || val('serial')) { at(272.5); at(69); }
   }
+  partCode(page, form, font, 470, free);
   form.flatten();
   return pdf.save();
 }
@@ -1000,18 +1004,58 @@ function code128(value) {
   return codes.map(v => CODE128[v]).join('');
 }
 
-// The order and pick ticket barcodes side by side, ending at right, each with its number in small print under it;
-// y is where the small print sits. Bars are a hundredth of an inch, whole dots on a 300 or 600 dpi printer.
+// Draws a Code 128 bar pattern with its left edge at x, m wide for each narrow bar.
+function drawBars(page, bars, x, y, m, h) {
+  [...bars].forEach((n, i) => { if (i % 2 === 0) page.drawRectangle({ x, y, width: n * m, height: h, color: PDFLib.rgb(0, 0, 0) }); x += n * m; });
+}
+
+// A small barcode with its number in small print under it, its left edge at x; y is where the small print sits. Bars are
+// a hundredth of an inch (m 0.72), whole dots on a 300 or 600 dpi printer. The small print is 8 point (john 2026-12-11,
+// it was 5.5).
+const SMALL_PRINT = 8, barsWidth = (bars, m) => [...bars].reduce((n, w) => n + +w, 0) * m;
+const smallWidth = (font, caption, bars, m = 0.72) => Math.max(barsWidth(bars, m), font.widthOfTextAtSize(caption, SMALL_PRINT));
+function smallCode(page, font, caption, bars, x, y, m = 0.72) {
+  const bw = barsWidth(bars, m), tw = font.widthOfTextAtSize(caption, SMALL_PRINT), w = Math.max(bw, tw);
+  drawBars(page, bars, x + (w - bw) / 2, y + SMALL_PRINT + 1.5, m, 16);
+  page.drawText(caption, { x: x + (w - tw) / 2, y, size: SMALL_PRINT, font, color: PDFLib.rgb(0, 0, 0) });
+}
+
+// The order and pick ticket barcodes side by side, ending at right. Gives back how far left the row is free.
 function trackCodes(page, font, order, ticket, right, y) {
-  const m = 0.72, h = 16, size = 5.5;
   for (const [label, value] of [['Pick ticket', ticket], ['Order', order]]) {
     const bars = code128(value); if (!bars) continue;
-    const caption = label + ' ' + value, bw = [...bars].reduce((n, w) => n + +w, 0) * m, tw = font.widthOfTextAtSize(caption, size), w = Math.max(bw, tw);
-    let x = right - w / 2 - bw / 2;
-    [...bars].forEach((n, i) => { if (i % 2 === 0) page.drawRectangle({ x, y: y + size + 1.5, width: n * m, height: h, color: PDFLib.rgb(0, 0, 0) }); x += n * m; });
-    page.drawText(caption, { x: right - w / 2 - tw / 2, y, size, font, color: PDFLib.rgb(0, 0, 0) });
+    const caption = label + ' ' + value, w = smallWidth(font, caption, bars);
+    smallCode(page, font, caption, bars, right - w, y);
     right -= w + 14; // the gap is wider than the 10 narrow bars of blank a scanner needs beside a barcode
   }
+  return right;
+}
+
+// The part number's barcode on the ITEM sticker (john 2026-12-11, for the warehouse's scanners): Code 128 like the box
+// labels, of the part number alone (48793 QTY 2 gives 48793), beside it like the model and serial ones. A long one gets
+// smaller text, down to 24 point; one that still doesn't fit goes on the bottom row under ITEM#, small, with "Part" and
+// the number under it. Text too long for the sticker gets smaller too, rather than run off its edge.
+function partCode(page, form, font, right, free) {
+  const field = form.getTextField('ITEM'), text = (field.getText() || '').trim(), part = text.replace(/\s+QTY\s+\S+$/i, '');
+  if (!text) return;
+  const box = field.acroField.getWidgets()[0].getRectangle(), tw = size => form.getDefaultFont().widthOfTextAtSize(text, size);
+  const set = +(/([\d.]+) Tf/.exec(field.acroField.getDefaultAppearance() || '') || [0, 36])[1];
+  let size = set;
+  while (size > 14 && tw(size) + 8 > box.width) size--;
+  const bars = /\s/.test(part) ? '' : code128(part), m = 0.72, bw = bars ? barsWidth(bars, m) : 0;
+  const beside = s => box.x + 8 + tw(s) + bw + 20 * m <= right; // with 10 narrow bars of blank on each side
+  let s = size;
+  while (s > 24 && !beside(s)) s--;
+  if (bars && beside(s)) {
+    size = s;
+    const h = Math.min(30, box.height - 8);
+    drawBars(page, bars, right - 10 * m - bw, box.y + (box.height - h) / 2, m, h);
+  } else if (bars) {
+    for (const k of [0.72, 0.48]) { // narrower bars only when a very long one would run into the order number
+      if (128.9 + smallWidth(font, 'Part ' + part, bars, k) <= free) { smallCode(page, font, 'Part ' + part, bars, 128.9, 418.7, k); break; }
+    }
+  }
+  if (size !== set) field.setFontSize(size);
 }
 
 async function printPages(t, pages, byHand = false) {
