@@ -146,10 +146,11 @@ function ratingOf(model) {
   return { gph, psi: r[1], lph: P.toLph(gph), bar: P.toBar(r[1]) };
 }
 // LMI part numbers tell the kind of part: LE-832SI a liquid end, AD851 or TD1051 a driver, 57706 a valve or check valve, and
-// anything else a pump (AD851938SI, PD751832SI, C13120PB).
+// anything else a pump (AD851938SI, PD751832SI, C13120PB). A part number can end in letters (10322L, a ceramic weight),
+// and an oilfield drive is named for it (OF-HPD-DRIVE, "Oilfield Drive Only"; john 2026-12-22, order 11261123).
 function kindOf(item) {
   const s = String(item || '').trim().toUpperCase();
-  return /^LE[-\s]?\w/.test(s) ? 'le' : /^\d{4,6}(-\w+)?$/.test(s) ? 'part' : /^[A-Z]{1,3}\d{3,4}$/.test(s) ? 'driver' : 'pump';
+  return /^LE[-\s]?\w/.test(s) ? 'le' : /^\d{4,6}[A-Z]{0,2}(-\w+)?$/.test(s) ? 'part' : /^[A-Z]{1,3}\d{3,4}$|-DRIVE$/.test(s) ? 'driver' : 'pump';
 }
 const KIND = { le: 'liquid end', part: 'part', driver: 'driver', pump: 'pump' };
 const leOf = pump => { const rest = String(pump || '').trim().toUpperCase().slice(lead(pump).length).replace(/^-/, ''); return rest ? 'LE-' + rest : ''; };
@@ -212,7 +213,13 @@ function classify(items, returns, model) {
   else if (pumps.length === 1 && les.length === 1 && !drivers.length) Object.assign(c, { type: 'A', keeper: pumps[0] });
   else if (pumps.length === 1 && !drivers.length && !les.length && parts.length && back('part').length) Object.assign(c, { type: 'E', keeper: pumps[0], cvNew: parts, cvOld: returns.filter(r => kindOf(r.item) === 'part') });
   else if (pumps.length === 1 && !drivers.length && !les.length && !returns.length) Object.assign(c, { type: 'F', keeper: pumps[0] });
-  if (c.type !== 'E') c.valves = parts;
+  // A new part whose number before its dash is a part that comes off is a check valve swap, whatever the type: 48793-PC
+  // for the 48793 on LE-802SI (john 2026-12-22, order 11261123). Any other new part is a valve that goes in the box.
+  if (c.type !== 'E') {
+    const up = x => String(x || '').trim().toUpperCase(), old = returns.filter(r => kindOf(r.item) === 'part');
+    const base = i => up(items[i].item).replace(/-.*$/, ''), swaps = parts.filter(i => base(i) !== up(items[i].item) && old.some(r => up(r.item) === base(i)));
+    Object.assign(c, { valves: parts.filter(i => !swaps.includes(i)), cvNew: swaps, cvOld: old.filter(r => swaps.some(i => base(i) === up(r.item))) });
+  }
   if (c.donor >= 0 && !c.retDriver) c.retDriver = lead(items[c.donor].item);
   if ((c.type === 'A' || c.type === 'D') && !c.oldLE) c.oldLE = leOf(items[c.keeper].item);
   return c;
@@ -222,7 +229,7 @@ const stackText = (s, i) => `Stack ${i + 1}: ${s.items.map(x => x.item + (x.box 
 
 // "discharge check valve 48667 and suction check valve 48679", or "check valves 48667 and 48679" when the BOM doesn't say which.
 // One part number listed QTY 2 is both of them, suction and discharge (john 2026-12-02: 48793 on OF-HD pumps); the two
-// that come off go in one parts bag with their ITEM sticker, and the bag goes to receiving.
+// that come off go in one container with their ITEM sticker, and the container goes to receiving.
 // When the BOM lists no cartridge valves or check valve parts, only the housings change and the valve components in the
 // old ones are reused (john 2026-12-02), so the steps say housings: h.
 const cvPair = list => list.length === 1 && list[0].qty >= 2;
@@ -234,12 +241,149 @@ function cvPhrase(list, h = false) {
   if (cvPair(list)) return `the suction and discharge ${cv}s ${list[0].item}`;
   return (list.length === 1 ? cv + ' ' : cv + 's ') + andList(list.map(x => x.item));
 }
-const cvBack = (list, h) => cvPair(list) ? `the bag with check valve${h ? ' housings ' : 's '}${list[0].item}` : cvPhrase(list, h);
-function returnPhrase(s) {
-  const of = k => s.returns.filter(r => kindOf(r.item) === k).map(r => r.item);
+const isCV = s => r => (s.cvOld || []).some(x => x.item === r.item);
+
+// What a small part is, for the bag steps (john 2026-12-22: "I don't know what each of these part numbers is";
+// "material would be best and you can get it from the LMI model decoder"): its name from the BOM's description, and
+// its material from the description, else from the material code of the LMI liquid end it came with, the third digit
+// (LE-802SI: 2, PVDF fittings; price book material chart, TD manual 2.2). Weights and connection kits keep their own.
+const PART_NAMES = [[/weight/i, 'weight'], [/\bMFV\b|multi.?function/i, 'multifunction valve'], [/\b4FV\b|four.?function/i, 'four function valve'],
+  [/inj(?:ection)?\.?\s*(?:check\s*)?(?:vlv|valve)/i, 'injection valve'], [/foot\s*valve/i, 'foot valve'], [/connection kit/i, 'tubing connection kit'],
+  [/double ball|check valve/i, 'check valve housing'], [/hose kit/i, 'hose kit'], [/tub(?:e|ing)\b/i, 'tubing'], [/o-?rings?\b/i, 'o-ring']];
+const LE_MATERIAL = { 0: 'PVC', 2: 'PVDF', 3: 'PVDF', 5: 'PP', 7: '316SS', 8: 'PVC', 9: 'PVDF' }, LE_FITTINGS = ['multifunction valve', 'four function valve', 'injection valve', 'foot valve', 'check valve housing'];
+// The tubing that comes with a liquid end, by part number before the length (-16 = 16 ft), and where each piece goes on
+// the drawing (suc suction, dis discharge, ret return). LMI parts list for 8x2xx/8x8xx liquid ends: 25636-16 suction and
+// discharge, 10469-06 the FastPrime return, clear vinyl never on the discharge; john 2026-12-22: the discharge is high
+// pressure, the suction and return lines are low pressure; the prime return comes off the MFV when the liquid end has
+// one (LE-8x2Sx, LE-8x8Sx), else off the pump head ("it can be either way"). Sizes from the LMI price book 2026 p61.
+const TUBING = { 25636: { pn: '25636-16', at: ['suc', 'dis'], size: '1/4in OD PE' }, 10469: { pn: '10469-06', at: ['ret'], size: '3/8in OD clear vinyl' } };
+// The tubing a liquid end came with, when the BOM sends back its tubing connection kits (LMI parts list LE-8X2XX 8X8XX).
+const KIT_TUBING = [[/^LE-?8\d[28]/i, { 77382: [25636, 10469] }]];
+const kitTubing = (le, kit) => ((KIT_TUBING.find(([re]) => re.test(String(le || '').trim())) || [])[1] || {})[kit] || [];
+const tubeOf = item => TUBING[String(item).split('-')[0]];
+const tubeName = at => {
+  const w = ['suc', 'dis', 'ret'].filter(k => at.includes(k)).map(k => ({ suc: 'suction', dis: 'discharge', ret: 'prime return' })[k]);
+  return `${!at.includes('dis') ? 'low pressure ' : at.length === 1 ? 'high pressure ' : ''}${w.length > 2 ? w.slice(0, -1).join(', ') + ' and ' + w[w.length - 1] : w.join(' and ')} tubing`;
+};
+const MATERIALS = { pe: 'PE', pvdf: 'PVDF', 'pvdf/ptfe': 'PVDF/PTFE', ptfe: 'PTFE', '316ss': '316SS', '316 ss': '316SS', stainless: '316SS', pvc: 'PVC', polypropylene: 'PP', pp: 'PP', acrylic: 'acrylic', ceramic: 'ceramic', vinyl: 'vinyl', polyethylene: 'PE' };
+function partWords(r, le, many) {
+  const d = String(r.desc || ''), name = (PART_NAMES.find(([re]) => re.test(d)) || [])[1], n = fmtQty(r.qty), tube = tubeOf(r.item);
+  if (tube) return `${many ? `all ${n} pieces of ` : ''}${tubeName(tube.at)} ${r.item} (${tube.size})`;
+  if (!name) return many ? `all ${n} parts ${r.item}` : `part ${r.item}`;
+  const said = (/\b(PVDF\/PTFE|PVDF|PTFE|316\s?SS|stainless|PVC|polypropylene|PP|PE|acrylic|ceramic|vinyl|polyethylene)\b/i.exec(d) || [])[1];
+  const code = (/^LE-?\d\d(\d)/i.exec(String(le || '').trim()) || [])[1];
+  const material = said ? MATERIALS[said.toLowerCase().replace(/\s+/g, ' ')] || said : LE_FITTINGS.includes(name) ? LE_MATERIAL[code] || '' : '';
+  const size = /tubing/.test(name) ? (/(\d+\/\d+)\s*(?:in\b|inch|")/i.exec(d) || [])[1] : '', tail = ` ${r.item}${size ? ` (${size}in)` : ''}`;
+  if (name === 'tubing') return many ? `all ${n} pieces of ${[material, 'tubing'].filter(Boolean).join(' ')}${tail}` : [material, 'tubing'].filter(Boolean).join(' ') + tail;
+  return many ? `all ${n} ${[material, name + 's'].filter(Boolean).join(' ')}${tail}` : [material, name].filter(Boolean).join(' ') + tail;
+}
+
+// Small parts that come off go in one bag per part number for the whole order, with one ITEM sticker that shows the
+// order's total (john 2026-12-22, "I bag per order"); only small parts: liquid ends, drivers and pumps keep their own
+// box and label. first and last: the stacks that put the first and the last of them in; the bag goes to receiving with
+// the last. page: the stack whose pump page carries the bag's ITEM sticker, its first stack's when that one is free,
+// else the next free one (a pump page's sticker is taken when a liquid end comes off that pump); -1: a page of its own.
+// A very basic drawing of a liquid end's setup with its part numbers (john 2026-12-22: "make them a generic diagram
+// with part numbers for that liquid end", "make it very basic diagram"). p: the part number for each place, hi: the
+// places to mark. Inline colors so it prints the same on the Taker report.
+function leDiagram(p, hi = []) {
+  const on = k => hi.includes(k), H = 'fill="#fff1c2" stroke="#c27c00" stroke-width="2.2"';
+  const box = (k, x, y, w, h, fill, stroke, rx = 3) => `<rect x="${x}" y="${y}" width="${w}" height="${h}" rx="${rx}" ${on(k) ? H : `fill="${fill}" stroke="${stroke}" stroke-width="1.3"`}/>`;
+  const label = (k, x, y, name, anchor = 'start') => `<text x="${x}" y="${y}" text-anchor="${anchor}" font-size="11.5"${on(k) ? ' font-weight="700"' : ''} fill="#222">${name}${p[k] ? ' ' + p[k] : ''}</text>`;
+  const tube = (k, d) => `<path d="${d}" fill="none" stroke="${on(k) ? '#c27c00' : '#555'}" stroke-width="${on(k) ? 4.5 : 2.2}" stroke-linejoin="round"/>`;
+  // a tubing connection kit: the nut, and the ferrule that squeezes the tubing when the nut is tightened (john
+  // 2026-12-22: "a nut and at least 1, sometimes 2 pieces that squeeze the hose"), on the port at x,y; up: the tubing
+  // leaves the port upward
+  const kit = (x, y, up = true, z = 1) => {
+    const c = on('kit'), st = c ? '#c27c00' : '#222', w = c ? 1.8 : 1.1;
+    return `<g transform="translate(${x},${y}) rotate(${up ? 0 : 180}) scale(${z})"><path d="M-4,-8 H4 L2.3,-12.5 H-2.3 Z" fill="${c ? '#fff1c2' : '#fff'}" stroke="${st}" stroke-width="${w}" stroke-linejoin="round"/><rect x="-6.5" y="-8" width="13" height="8" rx="1.2" fill="${c ? '#fff1c2' : '#3d3d3b'}" stroke="${st}" stroke-width="${w}"/><path d="M-2.2,-6.8 V-1.2 M2.2,-6.8 V-1.2" stroke="${c ? '#c27c00' : '#8a8a86'}" stroke-width="1"/></g>`;
+  };
+  return `<svg class="leDiagram" viewBox="0 0 520 350" role="img" aria-label="Liquid end ${p.le || ''} with its part numbers" xmlns="http://www.w3.org/2000/svg" font-family="Inter, Helvetica, Arial, sans-serif">
+  <path d="M17,36 V9" stroke="#555" stroke-width="2.2"/>${kit(17, 32, true, 1.35)}${label('kit', 31, 24, 'tubing connection kit')}
+  <rect x="380" y="12" width="132" height="16" rx="3" fill="#eceae4" stroke="#6b6a64" stroke-width="1.3"/><text x="446" y="24" text-anchor="middle" font-size="10" fill="#555">process line</text>
+  ${tube('dis', 'M230,80 V66 H430 V50')}${box('inj', 422, 28, 16, 22, '#d6f2ef', '#1f8a80')}
+  ${label('dis', 330, 60, 'discharge tubing', 'middle')}${label('inj', 414, 43, 'injection valve', 'end')}
+  ${tube('ret', p.mfv ? 'M244,98 H340 V262' : 'M259,158 H340 V262')}${label('ret', 346, 190, 'prime return tubing')}
+  <rect x="112" y="150" width="90" height="60" rx="8" fill="#eceae4" stroke="#6b6a64" stroke-width="1.3"/><text x="157" y="184" text-anchor="middle" font-size="11" fill="#555">driver</text>
+  ${box('le', 201, 140, 58, 80, '#dbe8fb', '#2f6bd0', 8)}<text x="230" y="184" text-anchor="middle" font-size="11" font-weight="600" fill="#2f6bd0">${p.le || 'liquid end'}</text>
+  ${box('mfv', 216, 80, 28, 36, '#e9e0fb', '#6b47c2')}${label('mfv', 208, 102, 'MFV', 'end')}
+  ${box('cvDis', 220, 116, 20, 24, '#9cc0f2', '#1c4fa0')}${label('cvDis', 212, 132, 'discharge check valve', 'end')}
+  ${box('cvSuc', 220, 220, 20, 24, '#9cc0f2', '#1c4fa0')}${label('cvSuc', 212, 236, 'suction check valve', 'end')}
+  <rect x="40" y="262" width="350" height="80" rx="4" fill="#f6f5f1" stroke="#6b6a64" stroke-width="1.3"/><text x="382" y="336" text-anchor="end" font-size="10" fill="#555">tank</text>
+  ${tube('suc', 'M230,244 V306')}${label('suc', 219, 257, 'suction tubing', 'end')}
+  ${box('weight', 224, 270, 12, 18, '#eceae4', '#6b6a64', 2)}${label('weight', 244, 284, 'weight')}
+  ${box('foot', 220, 306, 20, 22, '#d6f2ef', '#1f8a80')}${label('foot', 248, 321, 'foot valve')}
+  ${kit(230, 80)}${kit(430, 50, false)}${kit(230, 244, false)}${kit(230, 306)}
+</svg>`;
+}
+// The drawing for a stack's liquid end, below the steps for its parts and on the Taker report (john 2026-12-22: "both",
+// in place of a picture for each part): its part numbers from the BOM, the old check valves for the check valves, and
+// the tubing it came with when the BOM sends its tubing connection kits back (KIT_TUBING); parts: the ones to mark.
+const placeOf = (r, cv) => {
+  if (cv) return /disch/i.test(r.desc || '') ? ['cvDis'] : /suct/i.test(r.desc || '') ? ['cvSuc'] : ['cvDis', 'cvSuc'];
+  const tube = tubeOf(r.item);
+  if (tube) return tube.at;
+  const name = (PART_NAMES.find(([re]) => re.test(r.desc || '')) || [])[1];
+  return { 'multifunction valve': ['mfv'], 'four function valve': ['mfv'], 'injection valve': ['inj'], 'foot valve': ['foot'], 'tubing connection kit': ['kit'], weight: ['weight'] }[name] || [];
+};
+function stackDrawing(t, si, parts) {
+  const st = t.conv.stacks[si], le = (st.items[st.le] || {}).item || leOf(st.model) || '';
+  const cvs = st.cvOld || [], small = st.returns.filter(r => kindOf(r.item) === 'part' && !cvs.some(x => x.item === r.item));
+  const hi = [].concat(parts || []).flatMap(x => { const r = st.returns.find(y => y.item === x) || cvs.find(y => y.item === x) || { item: x }; return placeOf(r, cvs.some(y => y.item === x)); });
+  if (!hi.length) return '';
+  const pn = { le };
+  for (const r of cvs) for (const k of placeOf(r, true)) pn[k] = r.item;
+  for (const r of small) for (const k of placeOf(r, false)) pn[k] = k === 'kit' && r.qty > 1 ? `${r.item} (x${fmtQty(r.qty)})` : r.item;
+  const kit = small.find(r => kitTubing(le, r.item).length);
+  for (const k of kit ? kitTubing(le, kit.item) : []) for (const at of TUBING[k].at) pn[at] = pn[at] || TUBING[k].pn;
+  return leDiagram(pn, hi);
+}
+function diagramHtml(t, si, parts) {
+  const svg = stackDrawing(t, si, parts), st = t.conv.stacks[si];
+  return svg ? `<section class="panel lePanel"><h3>${esc((st.items[st.le] || {}).item || leOf(st.model) || (st.items[st.keeper] || {}).item || 'Liquid end')} and its parts</h3>${svg}</section>` : '';
+}
+// Tubing a BOM leaves off (john 2026-12-22, order 11261123): a stack that sends back its liquid end's tubing connection
+// kits but not the tubing that liquid end came with. The Taker report lists it to add to the BOM as minus lines, one row
+// per part number for the order, with the liquid end's drawing, tubing marked. Like a mismatched serial number, it
+// doesn't hold the order up.
+// Held back (2026-12-22) until john says where the tubing goes while the BOM leaves it off: the steps still put it in
+// the pump box, so a Taker report asking for minus lines would have P21 count tubing that shipped with the pump.
+const TUBING_REPORT = false;
+function missingTubing(t) {
+  if (!TUBING_REPORT || !t.conv || !t.conv.v) return [];
+  const rows = [], listed = {};
+  for (const s of t.conv.stacks) for (const r of s.returns) { const tube = tubeOf(r.item); if (tube) listed[tube.pn] = (listed[tube.pn] || 0) + (+r.qty || 1); }
+  t.conv.stacks.forEach((s, si) => {
+    const le = (s.items[s.le] || {}).item || leOf(s.model) || '', kit = s.returns.find(r => kitTubing(le, r.item).length);
+    for (const k of kit ? kitTubing(le, kit.item) : []) {
+      let row = rows.find(x => x.item === TUBING[k].pn);
+      if (!row) rows.push(row = { item: TUBING[k].pn, qty: 0, stacks: [], les: [], kit: kit.item });
+      row.qty++; row.stacks.push(si); if (!row.les.includes(le)) row.les.push(le);
+    }
+  });
+  return rows.map(x => ({ ...x, qty: x.qty - (listed[x.item] || 0) })).filter(x => x.qty > 0);
+}
+const takerNotes = t => mismatches(t).length + missingTubing(t).length;
+const notesText = t => [mismatches(t).length ? 'the mismatched serial numbers' : '', missingTubing(t).length ? 'the tubing to add to the BOM' : ''].filter(Boolean).join(' and ');
+const tubingLead = tubes => `The BOM sends back the tubing connection kits ${[...new Set(tubes.map(x => x.kit))].join(', ')} of liquid end ${[...new Set(tubes.flatMap(x => x.les))].join(', ')}, but not the tubing that came with it. Add these lines to the BOM:`;
+function bagsOf(t) {
+  const stacks = t.conv.stacks, bags = [];
+  stacks.forEach((s, i) => s.returns.filter(r => kindOf(r.item) === 'part').forEach(r => {
+    const b = bags.find(x => x.item === r.item);
+    if (b) { b.qty += r.qty; b.last = i; } else bags.push({ item: r.item, desc: r.desc || '', qty: r.qty, first: i, last: i, page: -1 });
+  }));
+  const free = stacks.map((s, i) => i).filter(i => !stacks[i].returns.some(r => kindOf(r.item) === 'le'));
+  for (const b of bags) if (free.includes(b.first)) { b.page = b.first; free.splice(free.indexOf(b.first), 1); }
+  for (const b of bags) if (b.page < 0 && free.length) b.page = free.shift();
+  return bags;
+}
+// What a stack sends to receiving: its drivers, liquid ends and pumps, and the bags it puts the last parts in.
+function returnPhrase(s, bags, h) {
+  const of = k => s.returns.filter(r => kindOf(r.item) === k).map(r => r.item), cvs = bags.filter(isCV(s)), others = bags.filter(b => !isCV(s)(b));
+  const bagged = [cvs.length ? cvPhrase(cvs, h) : '',
+    others.length ? `${others.length > 1 ? 'parts' : 'part'} ${andList(others.map(b => b.item))}` : ''].filter(Boolean);
   return andList([...of('driver').map(x => 'driver ' + x), ...of('le').map(x => 'liquid end ' + x),
-    ...(of('part').length ? [s.type === 'E' ? cvBack(s.returns.filter(r => kindOf(r.item) === 'part'), cvReuse(s)) : (of('part').length === 1 ? 'part ' : 'parts ') + andList(of('part'))] : []),
-    ...of('pump').map(x => 'pump ' + x)]);
+    ...(bagged.length ? [`the container${bags.length > 1 ? 's' : ''} with ${bagged.join(' and ')}`] : []), ...of('pump').map(x => 'pump ' + x)]);
 }
 
 // john's steps for one stack, in his words, with the item numbers in every step. problemIf: the answer that means a
@@ -262,60 +406,83 @@ function stackSteps(t, i) {
   };
   const driverBox = () => add('driverBox', `Place driver ${s.retDriver} and its control cable, if it has one, in the ${donor.item} box.`, ART.boxDriver);
   const unpack = () => add('unpack', 'Remove contents and verify the individual parts in the packages.', ART.unpack(s.items));
+  // check valves swapped: E's steps, and any other type's when the BOM swaps them (48793-PC for 48793 on LE-802SI)
+  const fresh = s.cvNew.map(it), h = cvReuse(s), many = list => list.length > 1 || list[0].qty > 1, cvw = h ? 'check valve housing' : 'check valve';
+  const cvCheck = () => fresh.length && add('check', `Are the new check valve${h ? ' housings' : 's'} correct and in good working order? (${fresh.map(x => x.item).join(', ')})`, ART.cvCheck, { problemIf: 'no', lines: fresh.map(x => x.lineId) });
+  const cvSwap = () => {
+    if (!fresh.length) return;
+    add('cvOut', `Remove ${cvPhrase(s.cvOld, h)} from the pump head. Keep the pieces in the order they were removed.`, ART.removeCV, { part: s.cvOld.map(x => x.item) });
+    if (h) add('cvReuse', `Reuse the valve components: move the cartridge valves from the old ${many(s.cvOld) ? 'housings' : 'housing'} ${andList(s.cvOld.map(x => x.item))} into the new ${many(fresh) ? 'housings' : 'housing'} ${andList(fresh.map(x => x.item))}.`, ART.moveCV);
+    add('cvIn', `Install ${cvPhrase(fresh, h)} in the pump head.`, ART.installCV);
+    add('arrows', 'Make sure all the arrows are pointing in the correct direction when assembling. The arrow on the pump head indicates which way the arrows on the individual pieces will point.', ART.arrows);
+  };
+  // the small parts that come off go in the order's bags (bagsOf): the first stack with a part number puts its ITEM
+  // sticker on a bag, saying which page the sticker is on when it isn't this stack's
+  const bags = bagsOf(t), mine = s.returns.filter(r => kindOf(r.item) === 'part').map(r => ({ r, b: bags.find(x => x.item === r.item) }));
+  const what = r => isCV(s)(r) ? cvPhrase([r], h) : partWords(r, it(s.le).item || leOf(model), r.qty > 1);
+  // one step for each part number, naming the part and its container: a bag or a box, so the steps say container
+  // (john 2026-12-22: "some of this is going in boxes")
+  const bagParts = () => mine.forEach(({ r, b }) => {
+    const from = b.page === i ? '' : b.page >= 0 ? ` from the stack ${b.page + 1} label page` : ' from its own label page';
+    add('bag', b.first === i ? `Put the ${itemText(b)} ITEM sticker${from} on a container and put ${what(r)} in the container.` : `Put ${what(r)} in the container with the ${itemText(b)} ITEM sticker.`, isCV(s)(r) ? ART.bagCV : ART.bagParts, { part: r.item });
+  });
   const moving = s.donor >= 0 ? leOf(donor.item) : '';
   unpack();
   if (s.type === 'A') {
     const d = lead(keep.item);
-    ask(s.keeper, 'pump box'); ask(s.le, 'LE package');
+    ask(s.keeper, 'pump box'); ask(s.le, 'LE package'); cvCheck();
     removeLE(s.oldLE, d);
     add('diaphragmOut', `Remove the diaphragm from driver ${d}.`, ART.removeDia);
     add('keep', `Place the original diaphragm with liquid end ${s.oldLE} and its screws.`, ART.keepDia);
     guide();
     add('install', `Install the new diaphragm and liquid end ${le.item} on driver ${d}.`, ART.install, { charts: true });
+    cvSwap();
     labels();
+    bagParts();
     add('box', `Place pump ${model} in the ${keep.item} box, along with any remaining parts that came with liquid end ${le.item}.`, ART.boxPump);
     bagLE(s.oldLE);
   } else if (s.type === 'B') {
-    ask(s.keeper, 'driver box'); ask(s.le, 'LE package');
+    ask(s.keeper, 'driver box'); ask(s.le, 'LE package'); cvCheck();
     guide();
     add('install', `Install the diaphragm and liquid end ${le.item} on driver ${keep.item}.`, ART.install, { charts: true });
+    cvSwap();
     labels();
+    bagParts();
     add('box', `Place pump ${model} in the ${keep.item} box, along with any remaining parts that came with liquid end ${le.item}.`, ART.boxPump);
   } else if (s.type === 'C') {
-    ask(s.keeper, 'driver box'); ask(s.donor, 'pump box');
+    ask(s.keeper, 'driver box'); ask(s.donor, 'pump box'); cvCheck();
     removeLE(moving, s.retDriver);
     add('diaphragmOut', `Remove the diaphragm from driver ${s.retDriver} and keep it with liquid end ${moving}.`, ART.removeDia);
     guide();
     add('install', `Install liquid end ${moving} and its diaphragm on driver ${keep.item}.`, ART.install, { charts: true });
+    cvSwap();
     labels();
+    bagParts();
     add('box', `Place pump ${model} in the ${keep.item} box, with the hose kit and any remaining parts that came with liquid end ${moving}.`, ART.boxPump);
     driverBox();
   } else if (s.type === 'D') {
     const d = lead(keep.item);
-    ask(s.keeper, 'pump box'); ask(s.donor, 'pump box');
+    ask(s.keeper, 'pump box'); ask(s.donor, 'pump box'); cvCheck();
     removeLE(s.oldLE, d);
     add('diaphragmOut', `Remove the diaphragm from driver ${d} and keep it with liquid end ${s.oldLE}.`, ART.removeDia);
     removeLE(moving, s.retDriver);
     add('diaphragmOut2', `Remove the diaphragm from driver ${s.retDriver} and keep it with liquid end ${moving}.`, ART.removeDia);
     guide();
     add('install', `Install liquid end ${moving} and its diaphragm on driver ${d}.`, ART.install, { charts: true });
+    cvSwap();
     if (s.retPump) add('install2', `Install liquid end ${s.oldLE} and its diaphragm on driver ${s.retDriver}.`, ART.install, { charts: true });
     labels();
+    bagParts();
     add('box', `Place pump ${model} in the ${keep.item} box, with the hose kit and any remaining parts that came with liquid end ${moving}.`, ART.boxPump);
     if (s.retPump) add('box2', `Place pump ${s.retPump} in the ${donor.item} box, with the hose kit and any remaining parts that came with liquid end ${s.oldLE}.`, ART.boxPump);
     else { driverBox(); bagLE(s.oldLE); }
   } else if (s.type === 'E') {
-    const fresh = s.cvNew.map(it), h = cvReuse(s), many = list => list.length > 1 || list[0].qty > 1;
     ask(s.keeper, 'pump box');
-    add('check', `Are the new check valve${h ? ' housings' : 's'} correct and in good working order? (${fresh.map(x => x.item).join(', ')})`, ART.cvCheck, { problemIf: 'no', lines: fresh.map(x => x.lineId) });
-    add('cvOut', `Remove ${cvPhrase(s.cvOld, h)} from the pump head. Keep the pieces in the order they were removed.`, ART.removeCV);
-    if (h) add('cvReuse', `Reuse the valve components: move the cartridge valves from the old ${many(s.cvOld) ? 'housings' : 'housing'} ${andList(s.cvOld.map(x => x.item))} into the new ${many(fresh) ? 'housings' : 'housing'} ${andList(fresh.map(x => x.item))}.`, ART.moveCV);
-    add('cvIn', `Install ${cvPhrase(fresh, h)} in the pump head.`, ART.installCV);
-    add('arrows', 'Make sure all the arrows are pointing in the correct direction when assembling. The arrow on the pump head indicates which way the arrows on the individual pieces will point.', ART.arrows);
+    cvCheck();
+    cvSwap();
     labels();
     add('box', `Place pump ${model} back in its box, with the rest of its parts.`, ART.boxBack);
-    const cv = h ? 'check valve housing' : 'check valve';
-    add('bag', cvPair(s.cvOld) ? `Put the ${itemText(s.cvOld[0])} ITEM sticker on a parts bag and put both ${cv}s ${s.cvOld[0].item} in the bag.` : s.cvOld.length === 1 ? `Place ${cv} ${s.cvOld[0].item} in a parts bag with its ITEM sticker.` : `Place ${cv}s ${andList(s.cvOld.map(x => x.item))} in separate parts bags, each with its ITEM sticker.`, ART.bagCV);
+    bagParts();
   } else if (s.type === 'F') {
     ask(s.keeper, 'pump box');
     for (const v of s.valves.map(it)) add('check', `Is ${valveName(v)} ${v.item} correct and in good working order?`, ART.check(v), { problemIf: 'no', lines: [v.lineId] });
@@ -326,13 +493,15 @@ function stackSteps(t, i) {
       : ask(k, kindOf(x.item) === 'le' ? 'LE package' : KIND[kindOf(x.item)] + ' box'));
     add('build', `Convert the parts into pump ${model} as the BOM shows.`, ART.install, { charts: s.items.some(x => kindOf(x.item) === 'le') });
     labels();
+    bagParts();
     add('box', `Place pump ${model} in its box, with the rest of its parts.`, ART.boxBack);
   }
   // A valve on the BOM with nothing taken off for it goes in the box, whatever the type (john: "sounds good").
   for (const v of s.valves.map(it)) add('valveBox', `Place ${valveName(v)} ${v.item} in the box with pump ${model}.`, ART.valveBox);
   add('installCheck', s.type === 'F' ? 'Were any parts missing or damaged?' : 'Were any parts missing or damaged in the install?', ART.missing, { problemIf: 'yes', lines: s.items.map(x => x.lineId) });
   add('ship', `Place pump ${model} in the appropriate place for shipping.${last ? ' Put the pick ticket/BOM paperwork with the order.' : ''}`, ART.ship(last));
-  if (s.returns.length) add('receiving', `Place ${returnPhrase(s)} in the designated place for receiving to return to inventory.`, ART.receive(s.returns));
+  const done = bags.filter(b => b.last === i), back = returnPhrase(s, done, h);
+  if (back) add('receiving', `Place ${back} in the designated place for receiving to return to inventory.`, ART.receive([...s.returns.filter(r => kindOf(r.item) !== 'part'), ...done]));
   return out;
 }
 
@@ -349,20 +518,21 @@ const convLabel = t => { const s = convAt(t); return s.phase === 'work' ? `Stack
 // report under MISMATCHED SERIAL NUMBERS, which doesn't hold the order up (john 2026-11-25).
 const mismatches = t => t.conv && t.conv.v ? t.conv.stacks.flatMap(s => s.items.filter(x => x.box && x.serial && !sameSerial(x.box, x.serial)).map(x => ({ item: x.item, serial: x.serial, box: x.box }))) : [];
 
-// The label pages: one for each finished pump (its ITEM sticker is a part that came off, blank when none), one for
-// each driver that goes back, with the serial of the pump it came from, and one more ITEM sticker page for each other
-// part that came off. A pump swap's pump going back gets a page with its driver's serial. Flow rate and pressure the BOM
-// doesn't give come from the price book (ratingOf). Changes made with Change are kept by the page's key.
+// The label pages: one for each finished pump, one for each driver that goes back, with the serial of the pump it came
+// from, and a pump swap's pump going back, with its driver's serial. A pump page's ITEM sticker is the liquid end that
+// came off that pump (a second one gets an ITEM page), else one of the order's bags of small parts (bagsOf); a bag with
+// no free sticker left gets an ITEM page of its own, at the end. Flow rate and pressure the BOM doesn't give come from
+// the price book (ratingOf). Changes made with Change are kept by the page's key.
 const LABEL_KEYS = ['model', 'serial', 'power', 'gph', 'psi', 'lph', 'bar', 'item'];
 const itemText = r => r ? r.item + (r.qty > 1 ? ' QTY ' + fmtQty(r.qty) : '') : '';
 function labelPages(t) {
-  const pages = [], edits = t.conv.edits || {};
+  const pages = [], edits = t.conv.edits || {}, bags = bagsOf(t), blank = { model: '', serial: '', power: '', gph: '', psi: '', lph: '', bar: '' };
+  const serialOf = x => x ? x.box || x.serial : '', on = x => x ? `${KIND[kindOf(x.item)]} ${x.item}${serialOf(x) ? ' ' + shortSerial(serialOf(x)) : ''}` : 'the pump';
   t.conv.stacks.forEach((s, i) => {
     const bom = P.labelDefaults(t.products[s.pi] || { item: s.model }), d = bom.gph || bom.psi ? bom : ratingOf(s.model), keep = s.items[s.keeper], donor = s.items[s.donor];
-    const serialOf = x => x ? x.box || x.serial : '', on = x => x ? `${KIND[kindOf(x.item)]} ${x.item}${serialOf(x) ? ' ' + shortSerial(serialOf(x)) : ''}` : 'the pump';
-    const stickers = s.returns.filter(r => kindOf(r.item) !== 'driver' && kindOf(r.item) !== 'pump');
-    pages.push({ key: `${i}:pump`, stack: i, model: s.model, serial: serialOf(keep), power: powerOf(s.model), gph: d.gph || '', psi: d.psi || '', lph: d.lph || '', bar: d.bar || '', item: itemText(stickers[0]), to: on(keep) });
-    stickers.slice(1).forEach((r, k) => pages.push({ key: `${i}:item${k + 1}`, stack: i, model: '', serial: '', power: '', gph: '', psi: '', lph: '', bar: '', item: itemText(r), to: on(keep) }));
+    const les = s.returns.filter(r => kindOf(r.item) === 'le');
+    pages.push({ key: `${i}:pump`, stack: i, model: s.model, serial: serialOf(keep), power: powerOf(s.model), gph: d.gph || '', psi: d.psi || '', lph: d.lph || '', bar: d.bar || '', item: itemText(les[0] || bags.find(b => b.page === i)), to: on(keep) });
+    les.slice(1).forEach((r, k) => pages.push({ key: `${i}:item${k + 1}`, stack: i, ...blank, item: itemText(r), to: on(keep) }));
     // a returned driver's flow rate and pressure: its own line when it gives them, else the pump it came off, else the price book
     const rated = x => x ? P.labelDefaults({ item: x.item || '', desc: x.desc || '' }) : {};
     s.returns.filter(r => kindOf(r.item) === 'driver').forEach((r, k) => {
@@ -371,6 +541,7 @@ function labelPages(t) {
     });
     if (s.retPump) { const f = ratingOf(s.retPump); pages.push({ key: `${i}:back`, stack: i, model: s.retPump, serial: serialOf(donor), power: powerOf(s.retPump), gph: f.gph || '', psi: f.psi || '', lph: f.lph || '', bar: f.bar || '', item: '', to: on(donor || keep) }); }
   });
+  bags.filter(b => b.page < 0).forEach(b => { const s = t.conv.stacks[b.first]; pages.push({ key: `bag:${b.item}`, stack: b.first, ...blank, item: itemText(b), to: on(s.items[s.keeper]) }); });
   return pages.map(pg => ({ ...pg, ...(edits[pg.key] || {}) }));
 }
 
@@ -402,7 +573,7 @@ function homeView() {
     return `<button class="ticketCard${t.waiting ? (t.response ? ' responded' : ' waiting') : ''}" data-act="open" data-id="${t.id}">
       <span class="tcMain"><span class="tcOrder">Order ${esc(t.orderNumber)}</span><span class="tcSub">Pick ticket ${esc(t.ticket)} · ${esc(t.type)}${t.customer ? ' · ' + esc(t.customer) : ''}</span></span>
       <span class="tcState">${t.status === 'done'
-        ? `<span class="chip ${probs || mismatches(t).length ? 'warn' : 'ok'}">${probs ? probs + ' discrepanc' + (probs === 1 ? 'y' : 'ies') : mismatches(t).length ? 'Serial mismatch' : 'Complete'}</span><small>${esc(fmtDate(t.completedAt))}${t.picker ? ' · ' + esc(t.picker) : ''}</small>`
+        ? `<span class="chip ${probs || takerNotes(t) ? 'warn' : 'ok'}">${probs ? probs + ' discrepanc' + (probs === 1 ? 'y' : 'ies') : mismatches(t).length ? 'Serial mismatch' : missingTubing(t).length ? 'Tubing to add' : 'Complete'}</span><small>${esc(fmtDate(t.completedAt))}${t.picker ? ' · ' + esc(t.picker) : ''}</small>`
         : `<span class="chip">${esc(stateLabel(t))}</span><small>${t.picker ? esc(t.picker) : 'Not started'}</small>`}</span>
     </button>`;
   };
@@ -547,10 +718,10 @@ function convertView(t) {
       ${card(ART.tape, 'Tape each label page to the item with the matching serial number, before opening anything.', `<ul class="tapeList">${labelPages(t).map(pg => `<li>The <strong>${esc(pg.model || 'ITEM ' + pg.item)}</strong> page goes on ${esc(pg.to)} (stack ${pg.stack + 1})</li>`).join('')}</ul>`)}
       <div class="actionsBar">${back}${done('Done')}</div>`;
   }
-  const end = i === flow.length - 1, report = mismatches(t).length && !t.mismatchPrinted;
+  const end = i === flow.length - 1, report = takerNotes(t) && !t.mismatchPrinted;
   return `${head(`Stack ${s.s + 1} of ${s.of} · ${typeName(t.conv.stacks[s.s])}`)}<p class="stepCount">Step ${s.k + 1} of ${s.n}</p>
     ${card(s.art, s.text, `<p class="stackLine">${esc(stackText(t.conv.stacks[s.s], s.s))}</p>`)}
-    ${s.charts ? chartsHtml() : ''}
+    ${s.part ? diagramHtml(t, s.s, s.part) : ''}${s.charts ? chartsHtml() : ''}
     <div class="actionsBar">${back}${s.problemIf
       ? '<button class="answer" data-act="convNo">No</button><button class="answer" data-act="convYes">Yes</button>'
       : done(!end ? 'Done' : report ? 'Done, go to the Taker report' : 'Save the order and move on')}</div>`;
@@ -638,6 +809,7 @@ const ART = {
   installCV: u('cv', 14, 8, .8) + u('cv', 14, 50, .8) + ar(48, 46, 76, 46) + u('pump', 86, 16, .44),
   moveCV: u('cv', 30, 8, .8) + u('cv', 30, 50, .8) + ar(80, 46, 128, 46) + u('cv', 150, 8, .8) + u('cv', 150, 50, .8),
   arrows: u('le', 60, 6, .62) + u('cv', 150, 10, .8) + u('cv', 150, 50, .8),
+  bagParts: u('bag', 20, 14, .8) + u('item', 24, 38, .5) + u('bag', 82, 14, .8) + u('item', 86, 38, .5) + u('bag', 144, 14, .8) + u('item', 148, 38, .5),
   bagCV: u('cv', 8, 26, .7) + u('cv', 30, 26, .7) + ar(54, 48, 74, 48) + u('bag', 80, 14, .8) + u('item', 84, 38, .5) + u('bag', 142, 14, .8) + u('item', 146, 38, .5),
   missing: u('q', 91, 24),
   ship: paper => u('ship', 40, 26) + (paper ? u('tkt', 146, 28, .9) : ''),
@@ -669,13 +841,19 @@ const reportRows = (problems, cells, needs) => problems.map(p => {
 // print on the Taker report only (john 2026-10-29).
 const adjustProblems = t => ticketProblems(t).filter(p => !(p.needs || []).length);
 function takerReport(t) {
-  const probs = hasProblems(t), mism = mismatches(t), big = '<p class="rStamp rMismatch">MISMATCHED SERIAL NUMBERS</p>';
-  return `<section class="report">${probs ? '<p class="rStamp">INCOMPLETE</p>' : big}${reportHeader(t, 'Taker report')}
+  const probs = hasProblems(t), mism = mismatches(t), tubes = missingTubing(t);
+  if (!probs && !mism.length && !tubes.length) return '';
+  const top = probs ? 'INCOMPLETE' : mism.length ? 'MISMATCHED SERIAL NUMBERS' : 'TUBING TO ADD TO THE BOM';
+  const stamp = text => text === top ? '' : `<p class="rStamp rMismatch">${text}</p>`;
+  return `<section class="report"><p class="rStamp${probs ? '' : ' rMismatch'}">${top}</p>${reportHeader(t, 'Taker report')}
     ${probs ? `<p class="rLead">These items were not delivered on this pick ticket.</p>
     <table class="rTable"><thead><tr><th>Item</th><th>Description</th><th class="num">Missing</th><th>Discrepancy</th></tr></thead>
     ${reportRows(ticketProblems(t), p => `<td><strong>${esc(p.line.item)}</strong></td><td>${esc(p.line.desc)}</td><td class="num">${fmtQty(p.qty)}</td><td>${esc(p.type)}</td>`, true)}
     </table>` : ''}
-    ${mism.length ? `${probs ? big : ''}<table class="rTable"><thead><tr><th>Item</th><th>Serial number on the ticket</th><th>Serial number on the box</th></tr></thead><tbody>${mism.map(m => `<tr><td><strong>${esc(m.item)}</strong></td><td>${esc(m.serial)}</td><td>${esc(m.box)}</td></tr>`).join('')}</tbody></table>` : ''}
+    ${mism.length ? `${stamp('MISMATCHED SERIAL NUMBERS')}<table class="rTable"><thead><tr><th>Item</th><th>Serial number on the ticket</th><th>Serial number on the box</th></tr></thead><tbody>${mism.map(m => `<tr><td><strong>${esc(m.item)}</strong></td><td>${esc(m.serial)}</td><td>${esc(m.box)}</td></tr>`).join('')}</tbody></table>` : ''}
+    ${tubes.length ? `${stamp('TUBING TO ADD TO THE BOM')}<p class="rLead">${esc(tubingLead(tubes))}</p>
+    <table class="rTable rTubing"><thead><tr><th>Item</th><th>Description</th><th class="num">Qty</th></tr></thead><tbody>${tubes.map(x => `<tr><td><strong>${esc(x.item)}</strong></td><td>${esc(tubeName(tubeOf(x.item).at))} (${esc(tubeOf(x.item).size)})</td><td class="num">-${fmtQty(x.qty)}</td></tr>`).join('')}</tbody></table>
+    <div class="rDiagram">${stackDrawing(t, tubes[0].stacks[0], tubes.map(x => x.item))}</div>` : ''}
     </section>`;
 }
 // The Taker report as plain text in a new Gmail message, subject filled in (john 2026-10-29). Gmail can't be handed an
@@ -687,6 +865,8 @@ function takerText(t) {
   if (hasProblems(t)) lines.push('', 'These items were not delivered on this pick ticket.');
   for (const p of ticketProblems(t)) lines.push('', `${p.line.item}  ${p.line.desc}`, `Missing: ${fmtQty(p.qty)}  ${p.type}`, ...(p.needs || []).map(n => 'Part needed: ' + needText(n)), ...(p.note ? ['Notes: ' + p.note] : []));
   if (mism.length) lines.push('', 'MISMATCHED SERIAL NUMBERS', ...mism.map(m => `${m.item}  ticket: ${m.serial}  box: ${m.box}`));
+  const tubes = missingTubing(t);
+  if (tubes.length) lines.push('', 'TUBING TO ADD TO THE BOM', tubingLead(tubes), ...tubes.map(x => `${x.item}  ${tubeName(tubeOf(x.item).at)} (${tubeOf(x.item).size})  -${fmtQty(x.qty)}`));
   return lines.join('\n');
 }
 const emailButton = t => `<a class="btn" href="${esc('googlegmail:///co?subject=' + encodeURIComponent(`Order ${t.orderNumber} / Pick ticket ${t.ticket} - Taker report`) + '&body=' + encodeURIComponent(takerText(t)))}">Email Taker report</a>`;
@@ -704,12 +884,12 @@ const printHtml = t => takerReport(t).repeat(hasProblems(t) ? 2 : 1) + adjustmen
 
 function reportsView(t) {
   const done = t.status === 'done', wait = !done && canWait(t), probs = hasProblems(t);
-  if (!probs && !mismatches(t).length) return done ? cleanView(t) : ticketView(t);
+  if (!probs && !takerNotes(t)) return done ? cleanView(t) : ticketView(t);
   return `<div class="pageHead"><div><p class="eyebrow">${done ? 'Completed ' + esc(fmtDate(t.completedAt)) : 'Print reports'}</p><h1>Order ${esc(t.orderNumber)} · ${esc(t.ticket)}</h1></div></div>
     <div class="note strong printSteps">${isConversion(t) ? '<p>Put normal paper in the printer, not label paper.</p>' : ''}
       ${probs ? `<p>Printing makes 2 copies of ${adjustProblems(t).length ? 'each report' : 'the Taker report'}${done ? '' : wait ? ' and saves this order as Waiting for parts' : ' and completes this pick ticket'}.</p>
       <p><strong>Taker report:</strong> Place 1 copy of the Taker report with the order and take the other copy to the Taker.</p>`
-      : `<p>Printing makes 1 copy of the Taker report${done ? '' : ' and completes this pick ticket'}. It lists the mismatched serial numbers.</p>
+      : `<p>Printing makes 1 copy of the Taker report${done ? '' : ' and completes this pick ticket'}. It lists ${notesText(t)}.</p>
       <p><strong>Taker report:</strong> Place it with the pick ticket on the order.</p>`}
       ${adjustProblems(t).length ? `<p><strong>Inventory adjustment report:</strong> Attach 1 copy of the inventory report to the deficient item and place that item in the designated area. Give the other copy of the inventory report to the inventory adjuster.${adjustProblems(t).every(p => p.type === 'Not available') ? ' If the item is Not available, discard the extra copy.' : ''}</p>` : ''}
     </div>
@@ -1122,7 +1302,7 @@ function nextConv(t) {
   if (t.conv.step < convFlow(t).length - 1) { t.conv.step++; save(); return go('convert'); }
   const sent = t.conv.stacks.flatMap(s => s.returns.map(r => r.item));
   if (sent.length) stamp(t, 'Sent to receiving: ' + sent.join(', '));
-  if (mismatches(t).length && !t.mismatchPrinted) { stamp(t, 'Conversion finished'); save(); return go('reports'); }
+  if (takerNotes(t) && !t.mismatchPrinted) { stamp(t, 'Conversion finished'); save(); return go('reports'); }
   completeOrder(t);
 }
 // A conversion problem on any checked part: the parts to choose from, or the only one. again: the "Anything else?"
@@ -1312,8 +1492,8 @@ const actions = {
     const t = current();
     const first = t.status !== 'done', wait = first && canWait(t);
     if (wait) { t.waiting = now(); stamp(t, 'Taker report printed, waiting for parts'); }
-    else if (first) { t.status = 'done'; t.completedAt = now(); stamp(t, hasProblems(t) ? 'Reports printed, pick ticket completed' : 'Taker report with the mismatched serial numbers printed, pick ticket completed'); }
-    if (mismatches(t).length) t.mismatchPrinted = true;
+    else if (first) { t.status = 'done'; t.completedAt = now(); stamp(t, hasProblems(t) ? 'Reports printed, pick ticket completed' : `Taker report with ${notesText(t)} printed, pick ticket completed`); }
+    if (takerNotes(t)) t.mismatchPrinted = true;
     save();
     $('#printArea').innerHTML = printHtml(t);
     if (wait) go('ticket'); else render();
