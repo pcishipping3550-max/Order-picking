@@ -252,11 +252,14 @@ const PART_NAMES = [[/weight/i, 'weight'], [/\bMFV\b|multi.?function/i, 'multifu
   [/double ball|check valve/i, 'check valve housing'], [/hose kit/i, 'hose kit'], [/tub(?:e|ing)\b/i, 'tubing'], [/o-?rings?\b/i, 'o-ring']];
 const LE_MATERIAL = { 0: 'PVC', 2: 'PVDF', 3: 'PVDF', 5: 'PP', 7: '316SS', 8: 'PVC', 9: 'PVDF' }, LE_FITTINGS = ['multifunction valve', 'four function valve', 'injection valve', 'foot valve', 'check valve housing'];
 // The tubing that comes with a liquid end, by part number before the length (-16 = 16 ft), and where each piece goes on
-// the drawing (suc suction, dis discharge, ret return). LMI parts list for 8x2xx/8x8xx liquid ends: 25636-16 suction and
-// discharge, 10469-06 the FastPrime return, clear vinyl never on the discharge; john 2026-12-22: the discharge is high
-// pressure, the suction and return lines are low pressure; the prime return comes off the MFV when the liquid end has
-// one (LE-8x2Sx, LE-8x8Sx), else off the pump head ("it can be either way"). Sizes from the LMI price book 2026 p61.
-const TUBING = { 25636: { pn: '25636-16', at: ['suc', 'dis'], size: '1/4in OD PE' }, 10469: { pn: '10469-06', at: ['ret'], size: '3/8in OD clear vinyl' } };
+// the drawing (suc suction, dis discharge, ret the head's prime return, mret the MFV's return). LMI's parts list for
+// 8x2xx/8x8xx liquid ends: 25636-16 suction and discharge, 10469-06 the return of the FastPrime valve on the head. A
+// liquid end with an MFV (LE-8x2Sx, LE-8x8Sx) has a second line back to the tank, from the MFV's relief port (LMI
+// sheet p5; john 2026-12-22: "add another prime return from the head to tank"); LMI gives no part number for that one;
+// john checked the MFV kit's hose adapter, 3/8 OD 1/4 ID, which is 10469 (.375 OD x .062 wall). Neither return uses a
+// tubing connection kit: the head has a barbed connection, and the MFV comes with its own tube connector (john). Sizes
+// from the LMI price book 2026 p53 and p61.
+const TUBING = { 25636: { pn: '25636-16', at: ['suc', 'dis'], size: '1/4in OD PE' }, 10469: { pn: '10469-06', at: ['ret', 'mret'], size: '3/8in OD clear vinyl' } };
 // The tubing a liquid end came with, when the BOM sends back its tubing connection kits (LMI parts list LE-8X2XX 8X8XX).
 const KIT_TUBING = [[/^LE-?8\d[28]/i, { 77382: [25636, 10469] }]];
 const kitTubing = (le, kit) => ((KIT_TUBING.find(([re]) => re.test(String(le || '').trim())) || [])[1] || {})[kit] || [];
@@ -303,13 +306,14 @@ function leDiagram(p, hi = []) {
   <rect x="380" y="12" width="132" height="16" rx="3" fill="#eceae4" stroke="#6b6a64" stroke-width="1.3"/><text x="446" y="24" text-anchor="middle" font-size="10" fill="#555">process line</text>
   ${tube('dis', 'M230,80 V66 H430 V50')}${box('inj', 422, 28, 16, 22, '#d6f2ef', '#1f8a80')}
   ${label('dis', 330, 60, 'discharge tubing', 'middle')}${label('inj', 414, 43, 'injection valve', 'end')}
-  ${tube('ret', p.mfv ? 'M244,98 H340 V262' : 'M259,158 H340 V262')}${label('ret', 346, 190, 'prime return tubing')}
+  ${p.mfv ? tube('mret', 'M253,98 H480 V262') + box('mfv', 244, 93, 9, 10, '#e9e0fb', '#6b47c2', 2) + label('mret', 366, 92, 'MFV return tubing', 'middle') : ''}
+  ${tube('ret', 'M274,165 H300 V262')}<path class="barb" d="M259,161 H263 V160 L269,163 V160 L275,163 V167 L269,170 V167 L263,170 V169 H259 Z" fill="#fff" stroke="#222" stroke-width="1.1" stroke-linejoin="round"/>${label('ret', 306, 215, 'prime return tubing')}
   <rect x="112" y="150" width="90" height="60" rx="8" fill="#eceae4" stroke="#6b6a64" stroke-width="1.3"/><text x="157" y="184" text-anchor="middle" font-size="11" fill="#555">driver</text>
   ${box('le', 201, 140, 58, 80, '#dbe8fb', '#2f6bd0', 8)}<text x="230" y="184" text-anchor="middle" font-size="11" font-weight="600" fill="#2f6bd0">${p.le || 'liquid end'}</text>
   ${box('mfv', 216, 80, 28, 36, '#e9e0fb', '#6b47c2')}${label('mfv', 208, 102, 'MFV', 'end')}
   ${box('cvDis', 220, 116, 20, 24, '#9cc0f2', '#1c4fa0')}${label('cvDis', 212, 132, 'discharge check valve', 'end')}
   ${box('cvSuc', 220, 220, 20, 24, '#9cc0f2', '#1c4fa0')}${label('cvSuc', 212, 236, 'suction check valve', 'end')}
-  <rect x="40" y="262" width="350" height="80" rx="4" fill="#f6f5f1" stroke="#6b6a64" stroke-width="1.3"/><text x="382" y="336" text-anchor="end" font-size="10" fill="#555">tank</text>
+  <rect x="40" y="262" width="460" height="80" rx="4" fill="#f6f5f1" stroke="#6b6a64" stroke-width="1.3"/><text x="492" y="336" text-anchor="end" font-size="10" fill="#555">tank</text>
   ${tube('suc', 'M230,244 V306')}${label('suc', 219, 257, 'suction tubing', 'end')}
   ${box('weight', 224, 270, 12, 18, '#eceae4', '#6b6a64', 2)}${label('weight', 244, 284, 'weight')}
   ${box('foot', 220, 306, 20, 22, '#d6f2ef', '#1f8a80')}${label('foot', 248, 321, 'foot valve')}
