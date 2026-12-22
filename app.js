@@ -326,8 +326,11 @@ const placeOf = (r, cv) => {
   const name = (PART_NAMES.find(([re]) => re.test(r.desc || '')) || [])[1];
   return { 'multifunction valve': ['mfv'], 'four function valve': ['mfv'], 'injection valve': ['inj'], 'foot valve': ['foot'], 'tubing connection kit': ['kit'], weight: ['weight'] }[name] || [];
 };
+// The stack's liquid end: its own line, else the one in the model number when that is an LMI one (LE-838SI, LE-A44...;
+// OF models such as OF-HD-PC have none).
+const drawLe = st => (st.items[st.le] || {}).item || (/^LE-[A-Z]?\d/i.test(leOf(st.model)) ? leOf(st.model) : '');
 function stackDrawing(t, si, parts) {
-  const st = t.conv.stacks[si], le = (st.items[st.le] || {}).item || leOf(st.model) || '';
+  const st = t.conv.stacks[si], le = drawLe(st);
   const cvs = st.cvOld || [], small = st.returns.filter(r => kindOf(r.item) === 'part' && !cvs.some(x => x.item === r.item));
   const hi = [].concat(parts || []).flatMap(x => { const r = st.returns.find(y => y.item === x) || cvs.find(y => y.item === x) || { item: x }; return placeOf(r, cvs.some(y => y.item === x)); });
   if (!hi.length) return '';
@@ -340,7 +343,7 @@ function stackDrawing(t, si, parts) {
 }
 function diagramHtml(t, si, parts) {
   const svg = stackDrawing(t, si, parts), st = t.conv.stacks[si];
-  return svg ? `<section class="panel lePanel"><h3>${esc((st.items[st.le] || {}).item || leOf(st.model) || (st.items[st.keeper] || {}).item || 'Liquid end')} and its parts</h3>${svg}</section>` : '';
+  return svg ? `<section class="panel lePanel"><h3>${esc(drawLe(st) || (st.items[st.keeper] || {}).item || 'Liquid end')} and its parts</h3>${svg}</section>` : '';
 }
 // Tubing a BOM leaves off (john 2026-12-22, order 11261123): a stack that sends back its liquid end's tubing connection
 // kits but not the tubing that liquid end came with. The Taker report lists it to add to the BOM as minus lines, one row
@@ -354,7 +357,7 @@ function missingTubing(t) {
   const rows = [], listed = {};
   for (const s of t.conv.stacks) for (const r of s.returns) { const tube = tubeOf(r.item); if (tube) listed[tube.pn] = (listed[tube.pn] || 0) + (+r.qty || 1); }
   t.conv.stacks.forEach((s, si) => {
-    const le = (s.items[s.le] || {}).item || leOf(s.model) || '', kit = s.returns.find(r => kitTubing(le, r.item).length);
+    const le = drawLe(s), kit = s.returns.find(r => kitTubing(le, r.item).length);
     for (const k of kit ? kitTubing(le, kit.item) : []) {
       let row = rows.find(x => x.item === TUBING[k].pn);
       if (!row) rows.push(row = { item: TUBING[k].pn, qty: 0, stacks: [], les: [], kit: kit.item });
