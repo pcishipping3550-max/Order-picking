@@ -1169,6 +1169,8 @@ async function labelSheet(c) {
   const pdf = await PDFLib.PDFDocument.load(await labelTemplateBytes()), form = pdf.getForm(), val = k => String(c[k] == null ? '' : c[k]).trim();
   for (const n of ['1', '2', '3']) { form.getTextField('MODEL ' + n).setText(val('model')); form.getTextField('SERIAL ' + n).setText(val('serial')); }
   for (const k of ['POWER', 'LPH', 'BAR', 'GPH', 'PSI']) form.getTextField(k).setText(val(k.toLowerCase()));
+  // A controller has no flow rate or pressure, so its small label leaves off the printed words for them (john 2026-12-30).
+  if (isController(val('model')) && !['lph', 'bar', 'gph', 'psi'].some(k => val(k))) pdf.getPage(0).drawRectangle({ x: 128, y: 547.3, width: 108, height: 17.2, color: PDFLib.rgb(1, 1, 1) });
   const item = c.item != null ? val('item') : val('removed');
   form.getTextField('ITEM').setText(item);
   for (const name of ['MODEL 2', 'SERIAL 2', 'MODEL 3', 'SERIAL 3']) barcodeBeside(pdf.getPage(0), form, name, 470);
