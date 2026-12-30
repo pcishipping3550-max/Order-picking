@@ -127,7 +127,14 @@ const lead = s => (String(s || '').trim().toUpperCase().match(/^[A-Z]{1,3}\d{4}(
 // (the digit before the power digit: TD0951) draw 0.69 A at 115V and 0.35 A at 230V, output code 3 0.45 A and 0.23 A.
 // The papers for the other series give no amps.
 const ampsOf = model => { const m = /^TD\d{2}([2-5])(\d)$/.exec(lead(model)); return m && POWER[m[2]] ? (m[1] === '3' ? ['0.45', '0.23'] : ['0.69', '0.35'])[m[2] === '1' ? 0 : 1] + 'A' : ''; };
-const powerOf = model => { const v = POWER[(/^OF-/i.test(String(model || '').trim()) ? 'PD041' : lead(model)).slice(-1)] || '', a = v && ampsOf(model); return a ? v + ' ' + a : v; };
+// LMI's controllers go through the app like a pump, with their own words, power and steps (john 2026-12-30, order 11237306).
+const isController = item => /^DC-?4[05]00|^D[PR]-?5000/i.test(String(item || '').trim());
+const finishedKind = model => isController(model) ? 'controller' : 'pump';
+// A DC4000's power, by the voltage code after DC4000 (03 in DC400003 and in DC-4000033, whose last digit is the probe).
+// 03 is what LMI's own label on one says (john's photo); the price book gives the other voltages, without amps.
+const CONTROLLER_POWER = { '01': '115V', '02': '230V', '03': '120V 50/60Hz 10.00A', '04': '230V', 1: '115V', 2: '230V', 3: '220-240V', 5: '240-250V', 6: '240-250V' };
+const controllerPower = model => { const v = CONTROLLER_POWER[(/^DC-?4000-?(0[1-4]|[1-6])/i.exec(String(model || '').trim()) || [])[1]] || ''; return v && !/Hz/.test(v) ? v + ' 50/60Hz' : v; };
+const powerOf = model => { if (isController(model)) return controllerPower(model); const v = POWER[(/^OF-/i.test(String(model || '').trim()) ? 'PD041' : lead(model)).slice(-1)] || '', a = v && ampsOf(model); return a ? v + ' ' + a : v; };
 // Max flow and pressure by series and output code (the digit before the power digit: AD851, TD0951), as the LMI price
 // book (2026) gives them, for a label page whose BOM doesn't (john 2026-12-11). [GPH, psi, AutoPrime GPH]
 const RATING = {
@@ -150,9 +157,10 @@ function ratingOf(model) {
 // and an oilfield drive is named for it (OF-HPD-DRIVE, "Oilfield Drive Only"; john 2026-12-22, order 11261123).
 function kindOf(item) {
   const s = String(item || '').trim().toUpperCase();
-  return /^LE[-\s]?\w/.test(s) ? 'le' : /^\d{4,6}[A-Z]{0,2}(-\w+)?$/.test(s) ? 'part' : /^[A-Z]{1,3}\d{3,4}$|-DRIVE$/.test(s) ? 'driver' : 'pump';
+  return isController(s) ? 'pump' : /^LE[-\s]?\w/.test(s) ? 'le' : /^\d{4,6}[A-Z]{0,2}(-\w+)?$/.test(s) ? 'part' : /^[A-Z]{1,3}\d{3,4}$|-DRIVE$/.test(s) ? 'driver' : 'pump';
 }
 const KIND = { le: 'liquid end', part: 'part', driver: 'driver', pump: 'pump' };
+const kindName = item => isController(item) ? 'controller' : KIND[kindOf(item)];
 const leOf = pump => { const rest = String(pump || '').trim().toUpperCase().slice(lead(pump).length).replace(/^-/, ''); return rest ? 'LE-' + rest : ''; };
 // john's short form of a serial number: the last 3 digits before the dash and what follows (26105217240-2 is 240-2).
 const shortSerial = s => { const m = /(\d{3})((?:-\w+)*)$/.exec(String(s || '').trim()); return m ? m[1] + m[2] : String(s || '').trim(); }; // 240-2, 166-01-01-0529
@@ -211,20 +219,20 @@ function classify(items, returns, model) {
     Object.assign(c, { type: 'D', keeper: pumps.find(i => i !== donor), donor });
   }
   else if (pumps.length === 1 && les.length === 1 && !drivers.length) Object.assign(c, { type: 'A', keeper: pumps[0] });
-  else if (pumps.length === 1 && !drivers.length && !les.length && parts.length && back('part').length) Object.assign(c, { type: 'E', keeper: pumps[0], cvNew: parts, cvOld: returns.filter(r => kindOf(r.item) === 'part') });
+  else if (pumps.length === 1 && !drivers.length && !les.length && parts.length && back('part').length && !isController(model)) Object.assign(c, { type: 'E', keeper: pumps[0], cvNew: parts, cvOld: returns.filter(r => kindOf(r.item) === 'part') });
   else if (pumps.length === 1 && !drivers.length && !les.length && !returns.length) Object.assign(c, { type: 'F', keeper: pumps[0] });
   // A new part whose number before its dash is a part that comes off is a check valve swap, whatever the type: 48793-PC
   // for the 48793 on LE-802SI (john 2026-12-22, order 11261123). Any other new part is a valve that goes in the box.
   if (c.type !== 'E') {
     const up = x => String(x || '').trim().toUpperCase(), old = returns.filter(r => kindOf(r.item) === 'part');
-    const base = i => up(items[i].item).replace(/-.*$/, ''), swaps = parts.filter(i => base(i) !== up(items[i].item) && old.some(r => up(r.item) === base(i)));
+    const base = i => up(items[i].item).replace(/-.*$/, ''), swaps = isController(model) ? [] : parts.filter(i => base(i) !== up(items[i].item) && old.some(r => up(r.item) === base(i)));
     Object.assign(c, { valves: parts.filter(i => !swaps.includes(i)), cvNew: swaps, cvOld: old.filter(r => swaps.some(i => base(i) === up(r.item))) });
   }
   if (c.donor >= 0 && !c.retDriver) c.retDriver = lead(items[c.donor].item);
   if ((c.type === 'A' || c.type === 'D') && !c.oldLE) c.oldLE = leOf(items[c.keeper].item);
   return c;
 }
-const typeName = s => ({ A: 'Pump + liquid end', B: 'Driver + liquid end', C: 'Driver + pump', D: 'Pump + pump', E: 'Pump + check valves', F: s.valves.length ? 'Pump + valve' : 'Labels only', X: 'Conversion' })[s.type];
+const typeName = s => isController(s.model) ? (s.valves.length ? 'Controller + part' : s.type === 'F' ? 'Labels only' : 'Conversion') : ({ A: 'Pump + liquid end', B: 'Driver + liquid end', C: 'Driver + pump', D: 'Pump + pump', E: 'Pump + check valves', F: s.valves.length ? 'Pump + valve' : 'Labels only', X: 'Conversion' })[s.type];
 const stackText = (s, i) => `Stack ${i + 1}: ${s.items.map(x => x.item + (x.box || x.serial ? ' ' + shortSerial(x.box || x.serial) : '')).join(' + ')}`;
 
 // "discharge check valve 48667 and suction check valve 48679", or "check valves 48667 and 48679" when the BOM doesn't say which.
@@ -399,6 +407,10 @@ function stackSteps(t, i) {
   const s = t.conv.stacks[i], last = i === t.conv.stacks.length - 1, model = s.model, it = k => s.items[k] || { item: '', desc: '', lineId: '' };
   const keep = it(s.keeper), donor = it(s.donor), le = it(s.le), out = [];
   const add = (key, text, art, extra) => out.push({ key, text, art, ...(extra || {}) });
+  // A part added to a controller goes in the controller's box or, when it doesn't fit, both go in a new one. The labels go
+  // on the controller and the box it ends up in, so the labels step settles the box (john 2026-12-30).
+  const ctl = isController(model), kind = finishedKind(model), added = s.valves.map(it), many1 = added.length > 1;
+  const addedParts = `${many1 ? 'parts' : 'part'} ${andList(added.map(x => x.item))}`;
   const ask = (k, what) => add('check', `Are all contents in the ${what} correct and in good working order? (${it(k).item})`, ART.check(it(k)), { problemIf: 'no', lines: [it(k).lineId] });
   const removeLE = (l, d) => add('removeLE', `Remove the screws and liquid end ${l} from driver ${d}. Keep the screws and hose kit with the liquid end. The control cable stays with the driver.`, ART.removeLE);
   const guide = () => add('guide', 'Find the diaphragm installation guide in the product manual.', ART.guide);
@@ -406,12 +418,14 @@ function stackSteps(t, i) {
     ? add('labelsOn', `Install the labels from each label page: ${model} on the pump and its box, ${s.retPump} on the pump and its box.`, ART.labels2)
     : s.retDriver
     ? add('labelsOn', `Install the labels from each label page: ${model} on the pump and its box, ${s.retDriver} on the driver and its box.`, ART.labels2)
-    : add('labelsOn', `Install the ${model} labels from the label page on the pump and its box.`, ART.labels1);
+    : add('labelsOn', `Install the ${model} labels from the label page on the ${kind} and its box.${ctl && added.length
+      ? ` If ${addedParts} ${many1 ? 'don\'t' : 'doesn\'t'} fit in that box, put the box labels on a new box that fits ${many1 ? 'everything' : 'both'}.` : ''}`, ctl ? ART.labelsCtl : ART.labels1);
   const bagLE = l => {
     add('bag', `Place liquid end ${l} in a parts bag.`, ART.bagLE);
     add('leBox', `Place the bag with liquid end ${l} in an empty liquid end box, with its diaphragm, screws, hose kit and the parts that came with it. Put the ${l} ITEM sticker on the box.`, ART.leBox);
   };
   const driverBox = () => add('driverBox', `Place driver ${s.retDriver} and its control cable, if it has one, in the ${donor.item} box.`, ART.boxDriver);
+  const boxBoth = () => add('box', `Place controller ${model} and ${addedParts} in the labeled box.`, ART.boxCtl(added.length));
   const unpack = () => add('unpack', 'Remove contents and verify the individual parts in the packages.', ART.unpack(s.items));
   // check valves swapped: E's steps, and any other type's when the BOM swaps them (48793-PC for 48793 on LE-802SI)
   const fresh = s.cvNew.map(it), h = cvReuse(s), many = list => list.length > 1 || list[0].qty > 1, cvw = h ? 'check valve housing' : 'check valve';
@@ -491,22 +505,22 @@ function stackSteps(t, i) {
     add('box', `Place pump ${model} back in its box, with the rest of its parts.`, ART.boxBack);
     bagParts();
   } else if (s.type === 'F') {
-    ask(s.keeper, 'pump box');
-    for (const v of s.valves.map(it)) add('check', `Is ${valveName(v)} ${v.item} correct and in good working order?`, ART.check(v), { problemIf: 'no', lines: [v.lineId] });
+    ask(s.keeper, kind + ' box');
+    for (const v of added) add('check', `Is ${ctl ? 'part' : valveName(v)} ${v.item} correct and in good working order?`, ART.check(v), { problemIf: 'no', lines: [v.lineId] });
     labels();
-    add('box', `Place pump ${model} back in its box, with the rest of its parts.`, ART.boxBack);
+    if (ctl && added.length) boxBoth(); else add('box', `Place ${kind} ${model} back in its box, with the rest of its parts.`, ctl ? ART.boxCtl(0) : ART.boxBack);
   } else {
     s.items.forEach((x, k) => kindOf(x.item) === 'part' ? add('check', `Is part ${x.item} correct and in good working order?`, ART.check(x), { problemIf: 'no', lines: [x.lineId] })
-      : ask(k, kindOf(x.item) === 'le' ? 'LE package' : KIND[kindOf(x.item)] + ' box'));
-    add('build', `Convert the parts into pump ${model} as the BOM shows.`, ART.install, { charts: s.items.some(x => kindOf(x.item) === 'le') });
+      : ask(k, kindOf(x.item) === 'le' ? 'LE package' : kindName(x.item) + ' box'));
+    add('build', `Convert the parts into ${kind} ${model} as the BOM shows.`, ctl ? ART.buildCtl : ART.install, { charts: s.items.some(x => kindOf(x.item) === 'le') });
     labels();
     bagParts();
-    add('box', `Place pump ${model} in its box, with the rest of its parts.`, ART.boxBack);
+    if (ctl && added.length) boxBoth(); else add('box', `Place ${kind} ${model} in its box, with the rest of its parts.`, ctl ? ART.boxCtl(0) : ART.boxBack);
   }
   // A valve on the BOM with nothing taken off for it goes in the box, whatever the type (john: "sounds good").
-  for (const v of s.valves.map(it)) add('valveBox', `Place ${valveName(v)} ${v.item} in the box with pump ${model}.`, ART.valveBox);
+  for (const v of ctl ? [] : added) add('valveBox', `Place ${valveName(v)} ${v.item} in the box with pump ${model}.`, ART.valveBox);
   add('installCheck', s.type === 'F' ? 'Were any parts missing or damaged?' : 'Were any parts missing or damaged in the install?', ART.missing, { problemIf: 'yes', lines: s.items.map(x => x.lineId) });
-  add('ship', `Place pump ${model} in the appropriate place for shipping.${last ? ' Put the pick ticket/BOM paperwork with the order.' : ''}`, ART.ship(last));
+  add('ship', `Place ${kind} ${model} in the appropriate place for shipping.${last ? ' Put the pick ticket/BOM paperwork with the order.' : ''}`, ART.ship(last));
   const done = bags.filter(b => b.last === i), back = returnPhrase(s, done, h);
   if (back) add('receiving', `Place ${back} in the designated place for receiving to return to inventory.`, ART.receive([...s.returns.filter(r => kindOf(r.item) !== 'part'), ...done]));
   return out;
@@ -534,7 +548,7 @@ const LABEL_KEYS = ['model', 'serial', 'power', 'gph', 'psi', 'lph', 'bar', 'ite
 const itemText = r => r ? r.item + (r.qty > 1 ? ' QTY ' + fmtQty(r.qty) : '') : '';
 function labelPages(t) {
   const pages = [], edits = t.conv.edits || {}, bags = bagsOf(t), blank = { model: '', serial: '', power: '', gph: '', psi: '', lph: '', bar: '' };
-  const serialOf = x => x ? x.box || x.serial : '', on = x => x ? `${KIND[kindOf(x.item)]} ${x.item}${serialOf(x) ? ' ' + shortSerial(serialOf(x)) : ''}` : 'the pump';
+  const serialOf = x => x ? x.box || x.serial : '', on = x => x ? `${kindName(x.item)} ${x.item}${serialOf(x) ? ' ' + shortSerial(serialOf(x)) : ''}` : 'the pump';
   t.conv.stacks.forEach((s, i) => {
     const bom = P.labelDefaults(t.products[s.pi] || { item: s.model }), d = bom.gph || bom.psi ? bom : ratingOf(s.model), keep = s.items[s.keeper], donor = s.items[s.donor];
     const les = s.returns.filter(r => kindOf(r.item) === 'le');
@@ -703,7 +717,7 @@ function convertView(t) {
   if (s.phase === 'stack') {
     const st = t.conv.stacks[s.s];
     return `${head(`Before you start · Stack ${s.s + 1} of ${n}`)}<p class="stepCount">${esc(typeName(st))}</p>
-      ${card(ART.stack, `Stack these items together for pump ${st.model}.`, `<p class="stepSub">Find the serial number on each box and tap the matching number below. If the box shows a different number, tap Different number and type the one on the box.</p>`)}
+      ${card(ART.stack, `Stack these items together for ${finishedKind(st.model)} ${st.model}.`, `<p class="stepSub">Find the serial number on each box and tap the matching number below. If the box shows a different number, tap Different number and type the one on the box.</p>`)}
       <ul class="stackItems">${st.items.map((x, k) => stackItem(t, s.s, st, x, k)).join('')}</ul>
       <div class="actionsBar">${back}${done(s.s < n - 1 ? 'Next stack' : 'Next: label pages')}</div>`;
   }
@@ -739,7 +753,7 @@ function convertView(t) {
 function stackItem(t, si, st, x, k) {
   const typing = view.typing === `${si}:${k}` || !!x.box || !x.serial, off = x.box && x.serial && !sameSerial(x.box, x.serial);
   const where = st.type === 'B' && kindOf(x.item) === 'le' ? ' · put it on the driver box' : '';
-  return `<li><div class="what"><span class="item">${x.qty !== 1 ? fmtQty(x.qty) + ' × ' : ''}${esc(x.item)}</span><span class="desc">${esc(KIND[kindOf(x.item)][0].toUpperCase() + KIND[kindOf(x.item)].slice(1) + where)}</span></div>
+  return `<li><div class="what"><span class="item">${x.qty !== 1 ? fmtQty(x.qty) + ' × ' : ''}${esc(x.item)}</span><span class="desc">${esc(kindName(x.item)[0].toUpperCase() + kindName(x.item).slice(1) + where)}</span></div>
     ${x.serial ? `<button class="serialBtn${x.ok && !x.box ? ' on' : ''}" data-act="serialOk" data-s="${si}" data-k="${k}" aria-pressed="${x.ok && !x.box}">${x.ok && !x.box ? '✓ ' : ''}${esc(shortSerial(x.serial))}</button>
       ${typing ? '' : `<button class="small quiet" data-act="serialOther" data-s="${si}" data-k="${k}">Different number</button>`}` : ''}
     ${typing && (x.serial || ['driver', 'pump'].includes(kindOf(x.item))) ? `<label class="serialBox">${x.serial ? 'Serial number on the box' : 'Serial number on the box (not on the ticket)'}<input id="sbox-${si}-${k}" data-serialbox="${si}:${k}" value="${esc(x.box)}" autocapitalize="characters" autocomplete="off" autocorrect="off" spellcheck="false"></label>
@@ -769,6 +783,7 @@ const ART_DEFS = `<svg width="0" height="0" style="position:absolute" aria-hidde
 <g id="a-cv"><g class="a-blue"><rect x="0" y="0" width="24" height="16" rx="3"/><rect x="1" y="14" width="22" height="17" rx="2"/></g><line class="a-arr" x1="12" y1="28" x2="12" y2="6" marker-end="url(#a-arrow)"/></g>
 <g id="a-pump"><use href="#a-drv" y="14"/><use href="#a-le" x="98"/></g>
 <g id="a-pumpx"><use href="#a-drv" y="14"/><use href="#a-hd" x="98"/></g>
+<g id="a-ctl"><g class="a-gray"><rect x="0" y="0" width="84" height="80" rx="8"/><rect x="12" y="80" width="12" height="9" rx="2"/><rect x="36" y="80" width="12" height="9" rx="2"/><rect x="60" y="80" width="12" height="9" rx="2"/><circle cx="18" cy="60" r="6"/><circle cx="34" cy="60" r="6"/><circle cx="50" cy="60" r="6"/><circle cx="66" cy="60" r="6"/></g><g class="a-green"><rect x="12" y="12" width="60" height="32" rx="3"/></g></g>
 <g id="a-dia"><g class="a-red"><circle cx="28" cy="28" r="26"/><circle cx="28" cy="28" r="7"/></g></g>
 <g id="a-scr"><g class="a-gray"><circle cx="6" cy="6" r="5"/><rect x="10" y="4" width="50" height="4" rx="1"/><circle cx="6" cy="22" r="5"/><rect x="10" y="20" width="50" height="4" rx="1"/><circle cx="6" cy="38" r="5"/><rect x="10" y="36" width="50" height="4" rx="1"/><circle cx="6" cy="54" r="5"/><rect x="10" y="52" width="50" height="4" rx="1"/></g></g>
 <g id="a-hk"><g class="a-teal"><ellipse cx="16" cy="5" rx="12" ry="4"/><polygon points="6,13 26,13 22,25 10,25"/><rect x="8" y="29" width="16" height="8" rx="2"/><rect x="2" y="41" width="28" height="30" rx="4"/><rect x="8" y="41" width="2" height="30"/><rect x="15" y="41" width="2" height="30"/><rect x="22" y="41" width="2" height="30"/></g></g>
@@ -797,7 +812,7 @@ const ART = {
     const gap = 226 / shapes.length, f = shapes.length > 2 ? .72 : 1;
     return shapes.map(([id, s, w, h], i) => u(id, Math.round(gap * i + (gap - w * s * f) / 2), Math.round(52 - h * s * f / 2), +(s * f).toFixed(3))).join('');
   },
-  check: x => ({ pump: u('pump', 30, 12, .58), driver: u('drv', 30, 22, .72), le: u('le', 70, 8, .66), part: isValve(x) ? u('mfv', 40, 24, .5) : u('bag', 70, 18, .9) })[kindOf(x.item)] + u('q', 150, 28, .9),
+  check: x => (isController(x.item) ? u('ctl', 46, 16, .76) : { pump: u('pump', 30, 12, .58), driver: u('drv', 30, 22, .72), le: u('le', 70, 8, .66), part: isValve(x) ? u('mfv', 40, 24, .5) : u('bag', 70, 18, .9) }[kindOf(x.item)]) + u('q', 150, 28, .9),
   cvCheck: u('cv', 62, 18, .9) + u('cv', 100, 18, .9) + u('q', 150, 30, .8),
   removeLE: u('drv', 6, 22, .5) + u('cab', 8, 70, .6) + ar(64, 46, 90, 46) + u('le', 94, 10, .55) + u('scr', 134, 20, .45) + u('hk', 170, 18, .6),
   removeDia: u('drv', 8, 26, .5) + ar(66, 46, 92, 46) + u('dia', 98, 28, .6) + u('le', 140, 10, .55),
@@ -805,6 +820,9 @@ const ART = {
   guide: u('man', 88, 14),
   install: u('drv', 16, 22, .6) + u('dia', 92, 30, .5) + u('le', 128, 12, .58) + ar(204, 50, 172, 50),
   labels1: u('lpage', 40, 14, .7) + ar(84, 48, 108, 48) + u('pump', 114, 20, .45),
+  labelsCtl: u('lpage', 14, 18, .7) + ar(58, 44, 80, 44) + u('ctl', 86, 18, .6) + u('pbox', 152, 20, .65),
+  boxCtl: parts => u('ctl', 4, 22, .56) + (parts ? u('bag', 58, 28, .62) : '') + ar(parts ? 98 : 60, 48, 124, 48) + u('pbox', 134, 20, .65),
+  buildCtl: u('ctl', 40, 16, .7) + u('bag', 140, 20, .85) + ar(134, 48, 106, 48),
   labels2: u('lpage', 8, 18, .55) + ar(42, 38, 60, 38) + u('pump', 64, 18, .36) + u('lpage', 128, 18, .55) + ar(162, 38, 180, 38) + u('drv', 184, 26, .38),
   boxPump: u('pump', 8, 16, .46) + u('hk', 86, 28, .5) + ar(108, 48, 130, 48) + u('pbox', 136, 20, .65),
   boxBack: u('pump', 14, 16, .5) + ar(100, 48, 128, 48) + u('pbox', 134, 20, .65),
