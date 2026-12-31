@@ -185,6 +185,7 @@ input.binBlank:disabled { opacity: 1; }
 
 /* stacks: the items of one finished pump, each serial number tapped once it matches the box */
 .stepCard.hasArt { display: grid; grid-template-columns: minmax(200px, 300px) minmax(0, 1fr); gap: 1.25rem; align-items: center; }
+.stepCard.bigArt { grid-template-columns: minmax(240px, 360px) minmax(0, 1fr); }
 .stepArt { background: #fff; border: 1px solid var(--line); border-radius: 12px; padding: .4rem; }
 .stepArt svg { display: block; width: 100%; height: auto; }
 .stackLine { margin: .75rem 0 0; font: 600 1rem/1.35 var(--font-num); color: var(--muted); }
@@ -210,7 +211,9 @@ input.binBlank:disabled { opacity: 1; }
 .a-teal rect, .a-teal polygon, .a-teal ellipse { fill: #d6f2ef; stroke: #1f8a80; }
 .a-purple rect, .a-purple polygon { fill: #e9e0fb; stroke: #6b47c2; }
 .a-gray *, .a-blue *, .a-red *, .a-amber *, .a-coral *, .a-green *, .a-pink *, .a-teal *, .a-purple * { stroke-width: 1.2; vector-effect: non-scaling-stroke; }
+.a-steel rect { fill: #cfd3d8; stroke: #4c5560; stroke-width: 1.2; vector-effect: non-scaling-stroke; }
 .a-arr { stroke: #555; fill: none; stroke-width: 1.5; vector-effect: non-scaling-stroke; }
+.sgDash { stroke-dasharray: 4 4; stroke: #999; } .sgFlow { stroke-width: 2; }
 .a-ts, .a-th { font-family: var(--font-ui); fill: #222; stroke: none; }
 .a-ts { font-size: 12px; } .a-th { font-size: 14px; font-weight: 600; }
 .a-green .a-ts { fill: #2f8f4e; }
@@ -285,7 +288,7 @@ input.binBlank:disabled { opacity: 1; }
   .actionsBar .primary, .actionsBar .answer { min-width: 0; flex: 1; }
   .rAddr { grid-template-columns: 1fr; }
   .stepText { font-size: 1.25rem; }
-  .stepCard.hasArt { grid-template-columns: minmax(0, 1fr); }
+  .stepCard.hasArt, .stepCard.bigArt { grid-template-columns: minmax(0, 1fr); }
   .stepArt { max-width: 380px; }
   .charts { grid-template-columns: minmax(0, 1fr); }
 }

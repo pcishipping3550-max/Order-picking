@@ -134,7 +134,7 @@ const finishedKind = model => isController(model) ? 'controller' : 'pump';
 // 03 is what LMI's own label on one says (john's photo); the price book gives the other voltages, without amps.
 const CONTROLLER_POWER = { '01': '115V', '02': '230V', '03': '120V 50/60Hz 10.00A', '04': '230V', 1: '115V', 2: '230V', 3: '220-240V', 5: '240-250V', 6: '240-250V' };
 const controllerPower = model => { const v = CONTROLLER_POWER[(/^DC-?4000-?(0[1-4]|[1-6])/i.exec(String(model || '').trim()) || [])[1]] || ''; return v && !/Hz/.test(v) ? v + ' 50/60Hz' : v; };
-const powerOf = model => { if (isController(model)) return controllerPower(model); const v = POWER[(/^OF-/i.test(String(model || '').trim()) ? 'PD041' : lead(model)).slice(-1)] || '', a = v && ampsOf(model); return a ? v + ' ' + a : v; };
+const powerOf = model => { if (isController(model)) return controllerPower(model); if (isSeriesG(model)) return seriesGPower(model); const v = POWER[(/^OF-/i.test(String(model || '').trim()) ? 'PD041' : lead(model)).slice(-1)] || '', a = v && ampsOf(model); return a ? v + ' ' + a : v; };
 // Max flow and pressure by series and output code (the digit before the power digit: AD851, TD0951), as the LMI price
 // book (2026) gives them, for a label page whose BOM doesn't (john 2026-12-11). [GPH, psi, AutoPrime GPH]
 const RATING = {
@@ -157,8 +157,16 @@ function ratingOf(model) {
 // and an oilfield drive is named for it (OF-HPD-DRIVE, "Oilfield Drive Only"; john 2026-12-22, order 11261123).
 function kindOf(item) {
   const s = String(item || '').trim().toUpperCase();
-  return isController(s) ? 'pump' : /^LE[-\s]?\w/.test(s) ? 'le' : /^\d{4,6}[A-Z]{0,2}(-\w+)?$/.test(s) ? 'part' : /^[A-Z]{1,3}\d{3,4}$|-DRIVE$/.test(s) ? 'driver' : 'pump';
+  return isController(s) ? 'pump' : /^LE[-\s]?\w|^SD\w+-LE$/.test(s) ? 'le' : /^\d{4,6}[A-Z]{0,2}(-\w+)?$/.test(s) ? 'part' : /^[A-Z]{1,3}\d{3,4}$|-DRIVE$/.test(s) ? 'driver' : 'pump';
 }
+// LMI's Series G pumps of size 7 and 8 (SD83P7P: size 8, speed 3, motor P, liquid end 7, connection P) are another machine
+// than the small pumps: their own steps, drawings and torque from LMI's Series G manual, and a metal nameplate in place
+// of a sticker (john 2026-12-31, production order 976114).
+const SERIES_G = /^SD[78](\d)([A-Z])(\w)[A-Z]$/i, isSeriesG = model => SERIES_G.test(String(model || '').trim());
+const SG_TURNS = { 1: '40', 2: '20', 3: '10', 6: 'About 14' }; // motor turns to one stroke, by the speed code (manual, gear ratios)
+// Motor P is the DC variable speed one: what the plate on john's says. Its speed control plugs into 115V, not the motor.
+const seriesGPower = model => (SERIES_G.exec(String(model || '').trim().toUpperCase()) || [])[2] === 'P' ? '90V DC 4.8A' : '';
+const SG_HEAD = { 2: 'PVDF', 7: 'stainless', 8: 'PVC' }; // by the liquid end code
 const KIND = { le: 'liquid end', part: 'part', driver: 'driver', pump: 'pump' };
 const kindName = item => isController(item) ? 'controller' : KIND[kindOf(item)];
 const leOf = pump => { const rest = String(pump || '').trim().toUpperCase().slice(lead(pump).length).replace(/^-/, ''); return rest ? 'LE-' + rest : ''; };
@@ -449,7 +457,8 @@ function stackSteps(t, i) {
   });
   const moving = s.donor >= 0 ? leOf(donor.item) : '';
   unpack();
-  if (s.type === 'A') {
+  if (s.type === 'A' && isSeriesG(model)) seriesGSteps({ s, keep, le, model, add });
+  else if (s.type === 'A') {
     const d = lead(keep.item);
     ask(s.keeper, 'pump box'); ask(s.le, 'LE package'); cvCheck();
     removeLE(s.oldLE, d);
@@ -524,6 +533,38 @@ function stackSteps(t, i) {
   const done = bags.filter(b => b.last === i), back = returnPhrase(s, done, h);
   if (back) add('receiving', `Place ${back} in the designated place for receiving to return to inventory.`, ART.receive([...s.returns.filter(r => kindOf(r.item) !== 'part'), ...done]));
   return out;
+}
+
+// The liquid end swap on a Series G pump, from the manual's 4.6.2 for sizes 7 and 8 (john okayed the draft 2026-12-31).
+// The manual turns the motor's fan by hand; a TENV motor has none, so that one comes off and the coupling is turned. The
+// question about the fan picks the way (s.fan). The screw numbers and the second round are ours: the manual says to
+// tighten crosswise. The new liquid end comes on its own yellow mounting piece: the pump keeps its piece, and the old
+// head, diaphragm and ring go back to stock on the spare one, with no ID tag (the tag on the knob is the pump's).
+function seriesGSteps({ s, keep, le, model, add }) {
+  const oldCode = (SERIES_G.exec(keep.item.trim()) || [])[3], newCode = (SERIES_G.exec(model.trim()) || [])[3], speed = (SERIES_G.exec(model.trim()) || [])[1];
+  const a = SG_HEAD[oldCode] && SG_HEAD[oldCode] !== SG_HEAD[newCode] ? SG_HEAD[oldCode] : 'old', b = SG_HEAD[newCode] && a !== 'old' ? SG_HEAD[newCode] : 'new';
+  const c = { how: s.fan ? 'fan' : 'off', old: oldCode === '7' ? 'ss' : 'pl', neu: newCode === '7' ? 'ss' : 'pl', a, b }, turns = SG_TURNS[speed];
+  const step = (key, text, sub, art, extra) => add(key, text, art, { sub, ...(extra || {}) });
+  const ask = (it, what, art) => add('check', `Are all contents in the ${what} correct and in good working order? (${it.item})`, art, { problemIf: 'no', lines: [it.lineId] });
+  ask(keep, 'pump box', SG.askPump(c)); ask(le, 'LE package', SG.askLE(c));
+  step('sgMark', `Make sure pump ${keep.item} is not plugged in. Mark D on the top (discharge) and S on the bottom (suction) of the ${a} head.`, 'Leave the ID tag on the knob: it belongs to the pump.', SG.mark(c));
+  step('sgHeadOff', `Loosen the 6 head screws and take off the ${a} head.`, 'Hold the nuts at the back with a second wrench.', SG.headOff(c));
+  step('sgFan', 'Does the motor have a fan?', 'Look at ENCL on the motor plate. TEFC has a fan. TENV has no fan.', SG.askFan(c), { choose: { set: 'fan', no: 'No fan (TENV)', yes: 'Fan (TEFC)' } });
+  if (s.fan) step('sgTurn', 'Take the fan cover off the top of the motor.', 'In the next steps, turn the pump by turning the fan by hand.', SG.fanWay(c));
+  else step('sgTurn', 'Take out the 4 motor bolts and lift the motor off. It weighs about 31 pounds.', 'Keep the pump standing up: it has oil inside. In the next steps, turn the pump by turning the coupling by hand.', SG.motorWay(c));
+  step('sgForward', 'Set the stroke to 100% and bring the diaphragm all the way forward (out).', `Loosen the lock screw on the side cover. Turn the pump by hand while you turn the stroke knob counterclockwise to 100%. Then keep turning until the diaphragm is all the way out.${turns ? ` ${turns} turns is one full stroke, out and back.` : ''}`, SG.forward(c));
+  step('sgDiaOff', 'Hold the diaphragm by its outer edge and unscrew it counterclockwise. Take off the support ring behind it.', 'The spring stays on the pump.', SG.diaOff(c));
+  step('sgOpenNew', `Take the new liquid end ${le.item} apart: 6 screws, ${b} head, diaphragm and support ring.`, `Keep its ID tag with the ${b} head. Set its yellow piece aside.`, SG.openNew(c));
+  step('sgDiaOn', 'Put in the new support ring, then screw in the new diaphragm until it stops.', 'First check that the spring is in place, and put a thin layer of grease on the back of the hex nut.', SG.diaOn(c), { tip: ['Only if the new diaphragm comes in pieces', 'Screw the set screw into the diaphragm cap by hand until it stops. Put the diaphragm on the cap with its curve toward the steel support nut, then add the support nut and the hex nut. Hold the hex on the cap and tighten the hex nut to 20 foot pounds.'] });
+  step('sgBack', 'Turn the pump by hand until the diaphragm is all the way back (in).', 'Leave the stroke at 100%.', SG.back(c));
+  step('sgHeadOn', `Put on the ${b} head. The flow arrows on both check valves must point up.`, 'Upside down can damage the pump. Start all 6 screws and nuts by hand.', SG.headOn(c));
+  step('sgTorque', 'Tighten the 6 screws in this order to 90 inch pounds (7.5 foot pounds). Then go around once more and check each one.', 'Hold the nuts at the back.', SG.torque(c));
+  step('sgZero', 'Turn the pump by hand while you set the stroke knob to 0%. Then tighten the lock screw on the side cover.', '', SG.zero(c));
+  if (s.fan) step('sgMotorOn', 'Put the fan cover back on.', '', SG.coverOn(c)); else step('sgMotorOn', 'Put the motor back on with its 4 bolts.', '', SG.motorOn(c));
+  step('sgOldSet', `Bolt the ${a} head, its diaphragm and its support ring to the spare yellow piece.`, `Together they are liquid end ${s.oldLE}, going back to stock.`, SG.oldSet(c));
+  step('labelsOn', `Install the ${model} labels from the label page: the small one on the metal nameplate, the big ones on the pump box.`, 'The small one goes at the bottom of the nameplate, over the blank lines, between the rivets. Check that the power on it matches the motor plate.', SG.plate());
+  add('box', `Place pump ${model} in the ${keep.item} box, with both ID tags and any remaining parts that came with liquid end ${le.item}.`, SG.boxPump(c));
+  step('leBox', `Place liquid end ${s.oldLE} in the empty ${le.item} box and put the ${s.oldLE} ITEM sticker on the box.`, 'It has no ID tag, so the sticker has to say what it is.', SG.leBox(c));
 }
 
 // The whole conversion as one list: each stack with its serial numbers, the label pages, taping them on, then each
@@ -711,7 +752,7 @@ function convertView(t) {
   const flow = convFlow(t), i = Math.min(t.conv.step, flow.length - 1), s = flow[i], n = t.conv.stacks.length;
   const head = eyebrow => `<div class="pageHead"><div><p class="eyebrow">${esc(eyebrow)}</p><h1>Order ${esc(t.orderNumber)}</h1>${ticketLine(t)}</div></div>
     <div class="progress" role="progressbar" aria-valuemin="0" aria-valuemax="${flow.length}" aria-valuenow="${i}"><div style="width:${i / flow.length * 100}%"></div></div>`;
-  const card = (art, text, sub) => `<section class="panel stepCard${art ? ' hasArt' : ''}">${art ? `<div class="stepArt">${artSvg(art)}</div>` : ''}<div><p class="stepText">${esc(text)}</p>${sub || ''}</div></section>`;
+  const card = (art, text, sub) => `<section class="panel stepCard${art ? ' hasArt' : ''}${/^<svg class="art sg/.test(art || '') ? ' bigArt' : ''}">${art ? `<div class="stepArt">${artSvg(art)}</div>` : ''}<div><p class="stepText">${esc(text)}</p>${sub || ''}</div></section>`;
   const back = `<button class="quiet" data-act="${i ? 'convPrev' : 'backToTicket'}">${i ? '‹ Previous step' : '‹ Back to the items'}</button>`;
   const done = label => `<button class="primary" data-act="convDone">${label}</button>`;
   if (s.phase === 'stack') {
@@ -741,9 +782,10 @@ function convertView(t) {
   }
   const end = i === flow.length - 1, report = takerNotes(t) && !t.mismatchPrinted;
   return `${head(`Stack ${s.s + 1} of ${s.of} · ${typeName(t.conv.stacks[s.s])}`)}<p class="stepCount">Step ${s.k + 1} of ${s.n}</p>
-    ${card(s.art, s.text, `<p class="stackLine">${esc(stackText(t.conv.stacks[s.s], s.s))}</p>`)}
-    ${s.part ? diagramHtml(t, s.s, s.part) : ''}${s.charts ? chartsHtml() : ''}
-    <div class="actionsBar">${back}${s.problemIf
+    ${card(s.art, s.text, `${s.sub ? `<p class="stepSub">${esc(s.sub)}</p>` : ''}<p class="stackLine">${esc(stackText(t.conv.stacks[s.s], s.s))}</p>`)}
+    ${s.part ? diagramHtml(t, s.s, s.part) : ''}${s.charts ? chartsHtml() : ''}${s.tip ? `<section class="panel"><h3>${esc(s.tip[0])}</h3><p>${esc(s.tip[1])}</p></section>` : ''}
+    <div class="actionsBar">${back}${s.choose
+      ? `<button class="answer" data-act="convPick" data-v="no">${esc(s.choose.no)}</button><button class="answer" data-act="convPick" data-v="yes">${esc(s.choose.yes)}</button>` : s.problemIf
       ? '<button class="answer" data-act="convNo">No</button><button class="answer" data-act="convYes">Yes</button>'
       : done(!end ? 'Done' : report ? 'Done, go to the Taker report' : 'Save the order and move on')}</div>`;
 }
@@ -799,10 +841,23 @@ const ART_DEFS = `<svg width="0" height="0" style="position:absolute" aria-hidde
 <g id="a-item"><g class="a-green"><rect x="0" y="0" width="64" height="34" rx="4"/><text class="a-ts" x="10" y="22">ITEM</text></g></g>
 <g id="a-q"><g class="a-gray"><circle cx="22" cy="22" r="20"/><text class="a-th" x="22" y="27" text-anchor="middle">?</text></g></g>
 <g id="a-mfv"><g class="a-purple"><rect x="65" y="0" width="4" height="14"/><rect x="57" y="12" width="20" height="28" rx="2"/><rect x="55" y="18" width="24" height="2"/><rect x="55" y="25" width="24" height="2"/><rect x="55" y="32" width="24" height="2"/><rect x="53" y="76" width="28" height="32" rx="4"/><rect x="58" y="76" width="2" height="32"/><rect x="64" y="76" width="2" height="32"/><rect x="70" y="76" width="2" height="32"/><rect x="76" y="76" width="2" height="32"/><rect x="102" y="44" width="14" height="28" rx="4"/><rect x="32" y="38" width="70" height="40" rx="12"/><rect x="0" y="30" width="32" height="56" rx="6"/><rect x="0" y="37" width="32" height="2"/><rect x="0" y="45" width="32" height="2"/><rect x="0" y="53" width="32" height="2"/><rect x="0" y="61" width="32" height="2"/><rect x="0" y="69" width="32" height="2"/><rect x="0" y="77" width="32" height="2"/></g><g class="a-gray"><polygon points="116,52 133,52 145,64 145,106 133,106 133,68 129,64 116,64"/></g></g>
+<g id="g-fan"><g class="a-gray"><rect x="19" y="0" width="46" height="13" rx="4"/></g></g>
+<g id="g-mot"><g class="a-gray"><rect x="61" y="22" width="11" height="26" rx="2"/><rect x="23" y="13" width="38" height="45"/><rect x="16" y="52" width="52" height="6" rx="1"/></g></g>
+<g id="g-box"><g class="a-gray"><polygon points="20,70 8,65 8,109 20,104"/><rect x="18" y="62" width="48" height="50" rx="6"/><rect x="14" y="58" width="56" height="6" rx="1"/><rect x="10" y="111" width="66" height="7" rx="1"/><circle cx="43" cy="87" r="13"/></g><line class="a-arr" x1="43" y1="87" x2="43" y2="76"/></g>
+<g id="g-cpl"><g class="a-gray"><rect x="35" y="42" width="14" height="16" rx="1"/></g></g>
+<g id="g-nuts"><g class="a-gray"><rect x="8" y="68" width="6" height="5"/><rect x="14" y="67" width="3" height="7"/><rect x="8" y="84" width="6" height="5"/><rect x="14" y="83" width="3" height="7"/><rect x="8" y="100" width="6" height="5"/><rect x="14" y="99" width="3" height="7"/></g></g>
+<g id="g-base"><g class="a-amber"><polygon points="12,5 0,0 0,44 12,39"/></g></g>
+<g id="g-ss"><g class="a-steel"><rect x="0" y="-1" width="15" height="46" rx="2"/><rect x="3" y="-14" width="9" height="14"/><rect x="1" y="-22" width="13" height="9" rx="2"/><rect x="3" y="44" width="9" height="14"/><rect x="1" y="57" width="13" height="9" rx="2"/></g></g>
+<g id="g-pl"><g class="a-blue"><rect x="0" y="-1" width="15" height="46" rx="2"/><rect x="3" y="-14" width="9" height="14"/><rect x="1" y="-22" width="13" height="9" rx="2"/><rect x="3" y="44" width="9" height="14"/><rect x="1" y="57" width="13" height="9" rx="2"/></g></g>
+<g id="g-bolts"><g class="a-gray"><rect x="-5" y="3" width="5" height="7" rx="1"/><rect x="-5" y="18.500" width="5" height="7" rx="1"/><rect x="-5" y="34" width="5" height="7" rx="1"/></g></g>
+<g id="g-scr"><g class="a-gray"><rect x="0" y="0" width="5" height="7" rx="1"/><rect x="5" y="2" width="24" height="3"/><rect x="0" y="15.500" width="5" height="7" rx="1"/><rect x="5" y="17.500" width="24" height="3"/><rect x="0" y="31" width="5" height="7" rx="1"/><rect x="5" y="33" width="24" height="3"/></g></g>
+<g id="g-dia"><g class="a-gray"><rect x="9" y="17" width="13" height="6"/><rect x="6" y="9" width="5" height="22" rx="1"/></g><g class="a-red"><rect x="2" y="0" width="4" height="40" rx="2"/><rect x="-6" y="12" width="8" height="16" rx="2"/></g></g>
+<g id="g-ring"><g class="a-teal"><rect x="0" y="0" width="8" height="12" rx="1"/><rect x="0" y="34" width="8" height="12" rx="1"/></g><line class="a-arr" x1="0.500" y1="12" x2="0.500" y2="34"/><line class="a-arr" x1="7.500" y1="12" x2="7.500" y2="34"/></g>
+<g id="g-spr"><path class="a-arr" d="M16,2 L13,20 L10,2 L7,20 L4,2 L1,20"/></g>
 </defs></svg>`;
 const u = (id, x, y, s) => `<use href="#a-${id}" transform="translate(${x},${y})${s ? ` scale(${s})` : ''}"/>`;
 const ar = (x1, y1, x2, y2) => `<line class="a-arr" x1="${x1}" y1="${y1}" x2="${x2}" y2="${y2}" marker-end="url(#a-arrow)"/>`;
-const artSvg = inner => `<svg class="art" viewBox="0 0 226 100" role="img" aria-hidden="true">${inner}</svg>`;
+const artSvg = inner => /^<svg/.test(inner) ? inner : `<svg class="art" viewBox="0 0 226 100" role="img" aria-hidden="true">${inner}</svg>`;
 const isValve = x => /\bMFV\b|\b4FV\b|function/i.test(x.desc || '');
 const ART = {
   // the packages side by side: a box for a pump or driver, a liquid end's box, a bag or the valve for a part
@@ -847,6 +902,61 @@ const ART = {
   pages: u('lpage', 64, 14, .9) + u('lpage', 92, 18, .9) + u('lpage', 120, 22, .9),
   tape: u('lpage', 30, 14, .7) + ar(76, 48, 102, 48) + u('pbox', 110, 20, .7)
 };
+
+// Series G (SD) step drawings (john 2026-12-31: "a completely different pump, you'll probably need new diagrams"): a side
+// view from the stroke knob side, head on the left, motor on top. c: how the pump is turned (fan, or off with the motor
+// off), the old and new head's color (ss steel, pl plastic) and the old head's name.
+const SG = (() => {
+const g = (id, x, y, s, cls) => `<use href="#g-${id}" transform="translate(${x},${y})${s ? ` scale(${s})` : ''}"${cls ? ` class="${cls}"` : ''}/>`;
+const line = (x1, y1, x2, y2) => `<line class="a-arr" x1="${x1}" y1="${y1}" x2="${x2}" y2="${y2}" marker-end="url(#a-arrow)"/>`;
+const curve = d => `<path class="a-arr" d="${d}" marker-end="url(#a-arrow)"/>`;
+const tx = (x, y, s, a) => `<text class="a-ts" x="${x}" y="${y}"${a ? ` text-anchor="${a}"` : ''}>${s}</text>`;
+const ask = (x, y) => `<use href="#a-q" transform="translate(${x - 22},${y - 22})"/>`;
+const headAt = (x, y, m, bolts) => g(m, x, y) + (bolts ? g('bolts', x, y) : '');
+const sgSvg = (inner, h = 168) => `<svg class="art sg" viewBox="0 0 260 ${h}" role="img" aria-hidden="true">${inner}</svg>`;
+const knob = (cx, cy, to, still) => `<g class="a-gray"><circle cx="${cx}" cy="${cy}" r="25"/></g>
+  <line class="a-arr" x1="${cx}" y1="${cy}" x2="${cx}" y2="${cy - 20}"/><text class="a-th" x="${cx}" y="${cy + 17}" text-anchor="middle">${to}</text>
+  ${still ? '' : to === '100%' ? curve(`M${cx + 24},${cy - 24} A34,34 0 0 0 ${cx - 24},${cy - 24}`) : curve(`M${cx - 24},${cy - 24} A34,34 0 0 1 ${cx + 24},${cy - 24}`)}`;
+// The motor turned by hand: 'fan' turns its fan, 'off' has the motor off and turns the coupling, 'mot' is the whole pump.
+const drive = (x, y, how) => (how === 'mot' ? g('fan', x, y) + g('mot', x, y) : how === 'fan'
+  ? g('mot', x, y) + `<ellipse class="a-arr" cx="${x + 42}" cy="${y + 11}" rx="19" ry="4"/><line class="a-arr" x1="${x + 29}" y1="${y + 14}" x2="${x + 55}" y2="${y + 8}"/><line class="a-arr" x1="${x + 29}" y1="${y + 8}" x2="${x + 55}" y2="${y + 14}"/>${curve(`M${x + 18},${y + 5} A26,9 0 0 1 ${x + 66},${y + 5}`)}`
+  : g('cpl', x, y) + (how === 'off' ? curve(`M${x + 20},${y + 38} A26,10 0 0 1 ${x + 64},${y + 38}`) : '')) + g('box', x, y);
+// the head from the front, with the order to tighten its 6 screws: always the one straight across next
+const BOLTS = [[1, -1, -.866], [2, 1, .866], [3, 1, -.866], [4, -1, .866], [5, -2, 0], [6, 2, 0]];
+const headFront = m => {
+  const cx = 130, cy = 112, R = 58, at = ([, x, y]) => [cx + x * R / 2, cy + y * R];
+  return `<g class="a-${m === 'ss' ? 'steel' : 'blue'}"><rect x="${cx - 11}" y="${cy - 94}" width="22" height="24" rx="2"/><rect x="${cx - 15}" y="${cy - 106}" width="30" height="14" rx="3"/><rect x="${cx - 11}" y="${cy + 70}" width="22" height="24" rx="2"/><rect x="${cx - 15}" y="${cy + 92}" width="30" height="14" rx="3"/><circle cx="${cx}" cy="${cy}" r="76"/></g>
+  ${[[0, 1], [2, 3], [4, 5]].map(([a, b]) => { const [x1, y1] = at(BOLTS[a]), [x2, y2] = at(BOLTS[b]); return `<line class="a-arr sgDash" x1="${x1}" y1="${y1}" x2="${x2}" y2="${y2}"/>`; }).join('')}
+  ${BOLTS.map(b => { const [x, y] = at(b); return `<g class="a-gray"><circle cx="${x}" cy="${y}" r="12"/></g><text class="a-th" x="${x}" y="${y + 5}" text-anchor="middle">${b[0]}</text>`; }).join('')}
+  ${tx(cx + 24, 16, 'Discharge (top)')}${tx(cx + 24, 216, 'Suction (bottom)')}`;
+};
+const flowUp = (x, y) => `<line class="a-arr sgFlow" x1="${x}" y1="${y + 12}" x2="${x}" y2="${y}" marker-end="url(#a-arrow)"/>`;
+const S = {
+  askPump: c => drive(64, 24, 'mot') + g('nuts', 64, 24) + headAt(57, 90, c.old, 1) + ask(196, 84),
+  askLE: c => headAt(70, 58, c.neu, 1) + g('base', 85, 57) + ask(176, 80),
+  askFan: () => g('fan', 50, 20, 1.5) + g('mot', 50, 20, 1.5) + '<g class="a-green"><rect x="88" y="52" width="50" height="34" rx="2"/></g><text class="a-ts" x="113" y="67" text-anchor="middle">ENCL</text><text class="a-th" x="113" y="82" text-anchor="middle">?</text>' + tx(113, 132, 'the plate on the motor', 'middle'),
+  mark: c => drive(60, 4, 'mot') + g('nuts', 60, 4) + headAt(53, 70, c.old, 1) + line(156, 44, 72, 52) + tx(160, 42, 'D = discharge') + tx(160, 56, '(top)') + line(156, 130, 72, 132) + tx(160, 128, 'S = suction') + tx(160, 142, '(bottom)'),
+  headOff: c => drive(176, 8, 'mot') + g('nuts', 180, 8) + g('ring', 176, 72) + g('dia', 166, 75) + headAt(104, 74, c.old) + g('scr', 26, 78) + line(152, 97, 128, 97) + line(92, 97, 68, 97) + tx(26, 136, '6 screws') + tx(96, 40, c.a + ' head', 'middle') + line(214, 150, 198, 117) + tx(214, 163, 'hold the nuts', 'middle'),
+  fanWay: () => drive(80, 32, 'fan') + g('fan', 80, 0) + tx(150, 12, 'fan cover off') + tx(158, 48, 'turn the fan'),
+  motorWay: () => g('fan', 60, 1) + g('mot', 60, 1) + line(148, 48, 148, 16) + tx(156, 32, 'motor off,') + tx(156, 46, '4 bolts') + drive(60, 64, 'off') + tx(136, 112, 'turn the coupling'),
+  forward: ({ how, neu }) => drive(46, 32, how) + g('ring', 44, 96) + g('dia', 22, 99) + line(40, 86, 12, 86) + tx(6, 78, 'out') + knob(196, 76, '100%') + tx(196, 126, 'stroke knob', 'middle') + tx(196, 140, 'counterclockwise', 'middle'),
+  diaOff: ({ how, neu }) => drive(178, 14, how === 'fan' ? 'fan' : 'still') + g('spr', 168, 90) + g('ring', 142, 78) + line(134, 101, 114, 101) + '<g class="a-red"><circle cx="66" cy="90" r="34"/><circle cx="66" cy="90" r="13"/></g>' + curve('M100,54 A50,50 0 0 0 32,54') + tx(66, 142, 'counterclockwise', 'middle') + tx(146, 70, 'ring', 'middle') + tx(172, 148, 'spring stays on', 'middle') + line(172, 136, 176, 114),
+  openNew: c => g('scr', 14, 60) + line(50, 79, 68, 79) + headAt(74, 56, c.neu) + g('dia', 130, 59) + g('ring', 176, 56) + g('base', 216, 57) + tx(28, 142, '6 screws', 'middle') + tx(81, 142, 'head', 'middle') + tx(138, 142, 'diaphragm', 'middle') + tx(184, 142, 'ring', 'middle') + tx(226, 142, 'yellow', 'middle') + tx(226, 155, 'piece', 'middle'),
+  diaOn: ({ how, neu }) => drive(180, 14, how === 'fan' ? 'fan' : 'still') + g('spr', 170, 90) + g('ring', 142, 78) + g('dia', 84, 81) + line(152, 66, 172, 66) + line(112, 66, 132, 66) + '<g class="a-red"><circle cx="36" cy="100" r="22"/><circle cx="36" cy="100" r="8"/></g>' + curve('M14,76 A33,33 0 0 1 58,76') + tx(36, 140, 'screw in', 'middle') + line(92, 46, 93, 88) + tx(92, 28, 'thin grease on', 'middle') + tx(92, 41, 'back of nut', 'middle') + tx(146, 142, 'ring first', 'middle'),
+  back: ({ how, neu }) => drive(60, 16, how) + g('ring', 58, 80) + g('dia', 52, 83) + line(22, 70, 50, 70) + tx(22, 62, 'in') + knob(200, 70, '100%', 1) + tx(200, 118, 'leave at 100%', 'middle'),
+  headOn: ({ how, neu }) => drive(176, 14, how === 'fan' ? 'fan' : 'still') + g('ring', 174, 78) + g('dia', 168, 81) + headAt(110, 80, neu) + g('scr', 26, 84) + line(64, 103, 98, 103) + line(134, 103, 156, 103) + flowUp(100, 58) + flowUp(100, 136) + tx(94, 32, 'flow arrows up on', 'middle') + tx(94, 46, 'both check valves', 'middle') + tx(26, 142, '6 screws'),
+  torque: c => headFront(c.neu),
+  zero: ({ how, neu }) => drive(60, 32, how) + g('nuts', 60, 32) + headAt(53, 98, neu, 1) + knob(206, 76, '0%') + tx(206, 126, 'stroke knob', 'middle') + tx(206, 140, 'clockwise', 'middle'),
+  motorOn: c => g('fan', 60, 1) + g('mot', 60, 1) + line(148, 16, 148, 48) + tx(156, 36, '4 bolts') + drive(60, 52, 'still') + g('nuts', 60, 52) + headAt(53, 118, c.neu, 1),
+  coverOn: c => g('fan', 60, 4) + line(148, 6, 148, 34) + tx(156, 24, 'fan cover on') + g('mot', 60, 26) + g('box', 60, 26) + g('nuts', 60, 26) + headAt(53, 92, c.neu, 1),
+  oldSet: c => g('scr', 20, 60) + line(56, 79, 76, 79) + headAt(84, 56, c.old) + g('dia', 132, 59) + g('ring', 172, 56) + g('base', 210, 57) + tx(92, 142, c.a + ' head', 'middle') + tx(140, 40, 'diaphragm', 'middle') + tx(178, 124, 'ring', 'middle') + tx(220, 142, 'spare yellow', 'middle') + tx(220, 155, 'piece', 'middle'),
+  plate: () => '<g class="a-steel"><rect x="66" y="8" width="128" height="122" rx="2"/></g><g class="a-gray"><circle cx="75" cy="17" r="4"/><circle cx="185" cy="17" r="4"/><circle cx="75" cy="121" r="4"/><circle cx="185" cy="121" r="4"/><rect x="104" y="36" width="80" height="9"/><rect x="104" y="49" width="80" height="9"/><rect x="104" y="62" width="80" height="9"/><rect x="104" y="75" width="80" height="9"/></g>' + tx(130, 24, 'MILTON ROY', 'middle') + '<g class="a-green"><rect x="92" y="88" width="76" height="27" rx="2"/></g><text class="a-ts" x="130" y="106" text-anchor="middle">label</text>' + line(226, 101, 174, 101) + tx(130, 148, 'over the blank lines, between the rivets', 'middle'),
+  boxPump: c => `<g transform="translate(14,18) scale(.95)">${drive(10, 0, 'mot') + g('nuts', 10, 0) + headAt(3, 66, c.neu, 1)}</g>` + line(104, 80, 136, 80) + '<use href="#a-pbox" transform="translate(146,42)"/>',
+  leBox: c => headAt(24, 58, c.old, 1) + g('base', 39, 57) + line(66, 80, 94, 80) + '<use href="#a-lebox" transform="translate(110,28) scale(1.9)"/><use href="#a-item" transform="translate(126,78)"/>'
+};
+const tall = { torque: 224, motorOn: 192, coverOn: 168, motorWay: 184, fanWay: 152 };
+return Object.fromEntries(Object.entries(S).map(([k, f]) => [k, c => sgSvg(f(c || {}), tall[k])]));
+})();
 
 // ---------- reports (printed only when there are discrepancies) ----------
 function reportHeader(t, title) {
@@ -1163,12 +1273,42 @@ async function labelTemplateBytes() {
   const r = await fetch('label-template.pdf'); if (!r.ok) throw Error(); return r.arrayBuffer();
 }
 
+// The letters of the font Nova Mono (Copyright (c) 2011, wmk69, SIL Open Font License 1.1, see nova-mono-license.txt)
+// as outlines, 2048 units to the em with capitals 1511 tall. It is the closest match to the engraved values on Milton
+// Roy's metal nameplates (john 2026-12-31).
+const NOVA_MONO = {0:"M284 -1069L284 -442Q284 -410 290 -381L746 -1302Q671 -1358 575 -1358Q454 -1358 369 -1274Q284 -1189 284 -1069ZM1026 -1066L1026 -445Q1026 -261 894 -131Q762 0 575 0Q387 0 256 -130Q124 -261 124 -445L124 -1066Q124 -1250 256 -1381Q388 -1511 575 -1511Q762 -1511 894 -1381Q1026 -1250 1026 -1066ZM853 -1157L389 -220Q468 -153 575 -153Q694 -153 780 -238Q865 -322 866 -442L866 -1069Q866 -1116 853 -1157Z",1:"M502 -1223L266 -998L172 -1125L502 -1441L662 -1511L662 -70L502 0Z",2:"M1020 -1043Q1020 -865 872 -749Q603 -539 594 -528Q432 -363 364 -198L355 -180L1039 -180L969 -20L111 -20L187 -216Q339 -551 603 -741Q734 -838 778 -869Q861 -927 861 -1053Q861 -1060 861 -1068Q858 -1190 776 -1273Q692 -1358 570 -1358Q451 -1358 365 -1273Q279 -1188 279 -1074Q279 -1072 279 -1069L280 -1059L120 -989L119 -1066Q119 -1246 251 -1380Q381 -1511 570 -1511Q759 -1511 889 -1381Q1020 -1252 1020 -1043Z",3:"M545 -745Q516 -745 459 -724L375 -798L699 -1331L161 -1331L231 -1491L979 -1491L635 -897Q781 -875 893 -766Q1025 -638 1025 -452L1025 -449Q1025 -259 895 -130Q764 0 576 0Q386 0 257 -130Q125 -264 125 -445L125 -458L285 -528L285 -442Q285 -322 371 -238Q457 -153 576 -153Q697 -153 782 -238Q867 -324 867 -443Q867 -568 785 -646Q698 -729 580 -743Q563 -745 545 -745Z",4:"M758 -369L83 -369L153 -529L758 -1441L918 -1511L918 -529L1067 -529L997 -369L918 -369L918 -70L758 0ZM758 -529L758 -1171L332 -529Z",5:"M540 -744Q476 -744 404 -717L323 -678L203 -783L336 -1491L979 -1491L895 -1331L469 -1331L382 -871Q464 -896 549 -896Q572 -896 593 -894Q797 -875 909 -761Q1025 -643 1025 -452L1025 -449Q1025 -259 895 -130Q764 0 576 0Q386 0 257 -130Q125 -264 125 -445L125 -458L285 -528L285 -442Q285 -322 371 -238Q457 -153 576 -153Q697 -153 782 -238Q867 -324 867 -443Q867 -586 783 -658Q699 -732 580 -743Q560 -744 540 -744Z",6:"M575 -1358Q454 -1358 369 -1274Q284 -1189 284 -1069L284 -782Q411 -888 575 -888Q764 -888 894 -757Q1026 -630 1026 -443Q1025 -265 894 -130Q769 0 575 0Q387 0 256 -130Q124 -260 124 -445L124 -1066Q124 -1249 260 -1380Q396 -1511 575 -1511Q765 -1511 894 -1381Q1026 -1247 1026 -1066L1026 -1053L866 -983L866 -1069Q866 -1189 780 -1273Q694 -1358 575 -1358ZM866 -444L866 -446Q866 -565 780 -650Q694 -735 575 -735Q460 -735 369 -650Q284 -572 284 -446L284 -442Q284 -323 369 -238Q454 -153 575 -153Q692 -153 780 -238Q866 -322 866 -444Z",7:"M338 -69L124 0L790 -1331L105 -1331L175 -1491L1045 -1491Z",8:"M1025 -458L1025 -445L1025 -442Q1025 -250 895 -130Q754 0 576 0Q389 0 249 -139Q138 -250 125 -457L125 -458Q127 -643 257 -766Q292 -799 331 -825Q305 -843 282 -866Q170 -977 170 -1134Q170 -1292 280 -1401Q392 -1512 575 -1512Q752 -1512 860 -1411L870 -1401Q926 -1345 952 -1280Q981 -1213 981 -1135Q978 -976 868 -866Q845 -843 819 -825Q858 -799 893 -766Q1023 -640 1025 -458ZM867 -456Q862 -572 785 -646Q690 -735 575 -744Q460 -735 365 -646Q285 -570 285 -445L285 -442Q285 -322 368 -238Q454 -153 576 -153Q695 -153 782 -238Q865 -322 867 -438Q867 -441 867 -443ZM395 -1288Q331 -1223 331 -1134Q331 -1045 395 -981Q454 -922 576 -908Q695 -921 755 -981Q819 -1045 819 -1134Q819 -1221 757 -1286Q698 -1347 583 -1352Q461 -1352 395 -1288Z",9:"M575 -153Q696 -153 781 -237Q866 -322 866 -442L866 -729Q739 -623 575 -623Q386 -623 256 -754Q124 -881 124 -1068Q125 -1246 256 -1381Q381 -1511 575 -1511Q763 -1511 894 -1381Q1026 -1251 1026 -1066L1026 -445Q1026 -262 890 -131Q754 0 575 0Q385 0 256 -130Q124 -264 124 -445L124 -458L284 -528L284 -442Q284 -322 370 -238Q456 -153 575 -153ZM284 -1067L284 -1065Q284 -946 370 -861Q456 -776 575 -776Q690 -776 781 -861Q866 -939 866 -1065L866 -1069Q866 -1188 781 -1273Q696 -1358 575 -1358Q458 -1358 370 -1273Q284 -1189 284 -1067Z",A:"M124 0L124 -1066Q124 -1250 256 -1381Q388 -1511 575 -1511Q762 -1511 894 -1381Q1026 -1250 1026 -1066L1026 -70L866 0L866 -675L284 -675L284 -70ZM284 -835L866 -835L866 -1069Q865 -1189 780 -1273Q694 -1358 575 -1358Q455 -1358 369 -1273Q284 -1189 284 -1072L284 -1069Z",B:"M126 -20L126 -1421L286 -1491L538 -1491Q695 -1491 804 -1382Q913 -1273 913 -1135Q913 -979 806 -870L800 -864Q850 -835 894 -790Q1024 -659 1024 -471Q1024 -285 893 -152Q764 -20 579 -20ZM286 -180L582 -180Q701 -180 786 -266Q871 -352 871 -471Q871 -592 786 -677Q701 -762 582 -762L543 -762L286 -762ZM540 -922Q642 -923 692 -975Q753 -1039 753 -1126Q753 -1131 753 -1137Q753 -1209 689 -1267Q623 -1329 535 -1331L286 -1331L286 -922Z",C:"M1026 -528L1026 -445Q1026 -261 894 -131Q762 0 575 0Q387 0 256 -130Q124 -261 124 -445L124 -1066Q124 -1250 256 -1381Q388 -1511 575 -1511Q764 -1511 894 -1380Q1026 -1248 1026 -1066L1026 -1057L866 -984L866 -1069Q866 -1188 780 -1273Q694 -1358 575 -1358Q454 -1358 369 -1274Q284 -1189 284 -1069L284 -442Q284 -323 369 -238Q454 -153 575 -153Q694 -153 780 -238Q866 -322 866 -442L866 -454Z",D:"M283 -1338L283 -173L575 -173L576 -173Q694 -173 781 -258Q867 -342 867 -462L867 -1050Q867 -1169 781 -1254Q695 -1339 576 -1339L575 -1339ZM575 -20L123 -20L123 -1422L283 -1492L575 -1492L576 -1492Q763 -1492 895 -1362Q1027 -1231 1027 -1047L1027 -465Q1027 -281 895 -151Q763 -20 576 -20Z",E:"M364 -675L364 -180L1076 -180L1006 -20L204 -20L204 -1422L364 -1492L946 -1491L876 -1331L364 -1331L364 -835L946 -835L876 -675Z",F:"M204 0L204 -1422L364 -1492L946 -1491L876 -1331L364 -1331L364 -835L946 -835L876 -675L364 -675L364 -70Z",G:"M1026 -835L1026 -445Q1026 -261 894 -131Q762 0 575 0Q387 0 256 -130Q124 -261 124 -445L124 -1066Q124 -1250 256 -1381Q388 -1511 575 -1511Q764 -1511 894 -1380Q1026 -1248 1026 -1066L1026 -1057L866 -984L866 -1069Q866 -1188 780 -1273Q694 -1358 575 -1358Q454 -1358 369 -1274Q284 -1189 284 -1069L284 -442Q284 -323 369 -238Q454 -153 575 -153Q690 -153 780 -238Q866 -320 866 -442L866 -675L569 -675L639 -835Z",H:"M124 0L124 -1441L284 -1511L284 -835L866 -835L866 -1441L1026 -1511L1026 -70L866 0L866 -675L284 -675L284 -70Z",I:"M209 -1491L1011 -1491L941 -1331L655 -1331L655 -180L1011 -180L941 -20L139 -20L209 -180L495 -180L495 -1331L139 -1331Z",J:"M866 -1331L271 -1331L341 -1491L1026 -1491L1026 -445Q1026 -261 894 -131Q762 0 575 0Q386 0 256 -130Q124 -263 124 -445L124 -454L284 -527L284 -442Q284 -323 370 -238Q456 -153 575 -153Q696 -153 781 -238Q866 -322 866 -442Z",K:"M124 0L124 -1441L284 -1511L284 -738L837 -1511L987 -1441L554 -835L575 -835Q763 -835 894 -704Q1026 -573 1026 -390L1026 -70L866 0L866 -393Q865 -513 780 -597Q694 -682 575 -682Q455 -682 369 -597Q284 -513 284 -396L284 -393L284 -70Z",L:"M139 -1441L299 -1511L299 -180L1011 -180L941 -20L139 -20Z",M:"M110 0L110 -1239Q110 -1351 190 -1431Q270 -1511 383 -1511Q500 -1511 576 -1433Q656 -1511 768 -1511Q888 -1511 963 -1433Q1039 -1354 1040 -1238L1040 -70L880 0L881 -1234Q881 -1284 848 -1319Q815 -1354 770 -1354Q723 -1354 690 -1319Q656 -1283 656 -1235L656 -1234L655 -70L495 0L496 -1234Q496 -1284 463 -1319Q430 -1354 385 -1354Q339 -1354 305 -1319Q271 -1284 271 -1234L270 -70Z",N:"M124 0L124 -1066Q124 -1250 256 -1381Q388 -1511 575 -1511Q762 -1511 894 -1381Q1026 -1250 1026 -1066L1026 -70L866 0L866 -1069Q865 -1189 780 -1273Q694 -1358 575 -1358Q455 -1358 369 -1273Q284 -1189 284 -1072Q284 -1070 284 -1069L284 -70Z",O:"M1026 -1066Q1026 -1066 1026 -445Q1026 -261 894 -131Q762 0 575 0Q387 0 256 -130Q124 -261 124 -445L124 -1066Q124 -1250 256 -1381Q388 -1511 575 -1511Q762 -1511 894 -1381Q1026 -1250 1026 -1066ZM284 -1069L284 -442Q284 -323 369 -238Q454 -153 575 -153Q694 -153 780 -238Q865 -322 866 -442L866 -1069Q865 -1189 780 -1273Q694 -1358 575 -1358Q454 -1358 369 -1274Q284 -1189 284 -1069Z",P:"M286 -1331L286 -749L582 -749Q701 -749 786 -834Q871 -919 871 -1040Q871 -1159 786 -1245Q701 -1331 582 -1331ZM126 0L126 -1441L286 -1491L579 -1491Q764 -1491 893 -1359Q1024 -1226 1024 -1040Q1024 -852 894 -721Q763 -589 579 -589L286 -589L286 -70Z",Q:"M251 -1069L251 -442Q251 -323 336 -238Q421 -153 542 -153Q575 -153 605 -159L470 -300L633 -364L750 -241Q832 -324 833 -442L833 -1069Q832 -1189 747 -1273Q661 -1358 542 -1358Q421 -1358 336 -1274Q251 -1189 251 -1069ZM993 -1066L993 -445Q993 -261 861 -130L859 -128L1059 80L896 144L723 -36Q640 0 542 0Q354 0 223 -130Q91 -261 91 -445L91 -1066Q91 -1250 223 -1381Q355 -1511 542 -1511Q729 -1511 861 -1381Q993 -1250 993 -1066Z",R:"M120 0L120 -1441L280 -1491L573 -1491Q758 -1491 887 -1359Q1018 -1226 1018 -1040Q1018 -852 888 -721Q828 -660 756 -627L1030 -70L869 0L594 -589Q584 -589 573 -589L280 -589L280 -70ZM280 -1331L280 -749L576 -749Q695 -749 780 -834Q865 -919 865 -1040Q865 -1159 780 -1245Q695 -1331 576 -1331Z",S:"M574 -908Q769 -886 893 -766Q1025 -638 1025 -452L1025 -449Q1025 -259 895 -130Q764 0 576 0Q386 0 257 -130Q125 -264 125 -445L125 -458L285 -528L285 -442Q285 -322 371 -238Q457 -153 576 -153Q697 -153 782 -238Q867 -324 867 -443Q867 -568 785 -646Q691 -735 580 -743Q390 -758 282 -866Q170 -977 170 -1134Q170 -1292 280 -1401Q390 -1511 546 -1511Q704 -1511 813 -1401Q924 -1289 924 -1135L924 -1125L764 -1053L764 -1132Q762 -1225 700 -1286Q635 -1350 546 -1350Q457 -1350 395 -1288Q331 -1223 331 -1134Q331 -1045 395 -981Q455 -921 574 -908Z",T:"M495 0L495 -1331L45 -1331L115 -1491L1105 -1491L1035 -1331L655 -1331L655 -70Z",U:"M124 -445L124 -1441L284 -1511L284 -442Q285 -322 370 -238Q456 -153 575 -153Q695 -153 781 -238Q866 -322 866 -439Q866 -441 866 -442L866 -1441L1026 -1511L1026 -445Q1026 -261 894 -131Q762 0 575 0Q388 0 256 -131Q124 -261 124 -445Z",V:"M492 0L47 -1441L193 -1511L575 -274L959 -1511L1103 -1441L672 -70Z",W:"M110 -273L110 -1441L270 -1511L269 -277Q269 -227 302 -192Q335 -157 380 -157Q427 -157 460 -192Q494 -228 494 -276Q494 -276 494 -277L495 -1441L655 -1511L654 -277Q654 -227 687 -192Q720 -157 765 -157Q811 -157 845 -192Q879 -227 879 -277L880 -1441L1040 -1511L1040 -272Q1040 -160 960 -80Q880 0 767 0Q650 0 574 -78Q494 0 382 0Q262 0 187 -78Q111 -157 110 -273Z",X:"M83 -1441L225 -1511L575 -912L925 -1511L1067 -1441L667 -754L1067 -70L922 0L575 -595L228 0L83 -70L483 -754Z",Y:"M495 0L495 -458Q359 -481 256 -582Q124 -713 124 -897L124 -1441L284 -1511L284 -894Q285 -774 370 -690Q456 -605 575 -605Q695 -605 781 -690Q866 -774 866 -891L866 -894L866 -1441L1026 -1511L1026 -897Q1026 -713 894 -582Q791 -481 655 -458L655 -70Z",Z:"M759 -1331L145 -1331L215 -1491L1017 -1491L360 -180L1045 -180L975 -20L105 -20Z", "-":"M209 -835L1011 -835L941 -675L139 -675Z", ".":"M483 -39Q445 -77 445 -132Q445 -187 483 -226Q521 -264 575 -264Q629 -264 667 -226Q705 -187 705 -132Q705 -77 667 -39Q629 0 575 0Q521 0 483 -39Z", "/":"M955 -1861L1100 -1793L195 350L50 282Z"};
+const NOVA_CAP = 1511, NOVA_ADV = 1150;
+
+// The label for the bottom of a metal nameplate, over its blank lines: 33 x 13 mm. On the sheet it is 3 mm from the left
+// and 112 mm from the top (john's ruler), but john's test print came out 1.6 mm to the right and 0.7 mm high, so x and y
+// are where the print has to go to land on it (2026-12-31). The printer leaves the first 4.2 mm of the page blank, so the
+// words start past that. They are in bold capitals like the plate's, the values in Nova Mono, as tight as the plate's own.
+const NAMEPLATE = { x: 1.3, y: 112.7, w: 33, h: 13 }, MM = 72 / 25.4;
+function nameplateLabel(page, bold, rows) {
+  const top = page.getHeight(), black = PDFLib.rgb(0, 0, 0), CAP = 2.6, x1 = 16, room = NAMEPLATE.w - 1.2 - x1;
+  const size = 1.7 * MM / 0.716, line = 2.4; // the printed words, capitals 1.7 mm tall
+  const mids = rows.length > 1 ? [4.35, 9.6] : [6.5];
+  rows.forEach(({ words, value }, r) => {
+    const mid = mids[r];
+    words.forEach((w, i) => page.drawText(w, { x: (NAMEPLATE.x + 3.5) * MM, y: top - (NAMEPLATE.y + mid + 0.85 + (i - (words.length - 1) / 2) * line) * MM, size, font: bold, color: black }));
+    const chars = [...String(value).toUpperCase()], thin = c => c === ' ' || c === '.';
+    let x = 0; const at = chars.map((c, i) => { const here = x; x += 0.625 * CAP * (thin(c) || thin(chars[i + 1]) ? 0.77 : 1); return here; });
+    const fit = Math.min(1, room / x), k = fit * CAP * MM / NOVA_CAP, lead = (0.625 * CAP * fit * MM - NOVA_ADV * k) / 2;
+    chars.forEach((c, i) => { if (NOVA_MONO[c]) page.drawSvgPath(NOVA_MONO[c], { x: (NAMEPLATE.x + x1 + at[i] * fit) * MM + lead, y: top - (NAMEPLATE.y + mid + CAP * fit / 2) * MM, scale: k, color: black }); });
+  });
+}
+
 // The label sheet for one converted pump. The two big labels get barcodes of the model and serial, the ITEM sticker one
 // of the part number.
 async function labelSheet(c) {
   const pdf = await PDFLib.PDFDocument.load(await labelTemplateBytes()), form = pdf.getForm(), val = k => String(c[k] == null ? '' : c[k]).trim();
-  for (const n of ['1', '2', '3']) { form.getTextField('MODEL ' + n).setText(val('model')); form.getTextField('SERIAL ' + n).setText(val('serial')); }
-  for (const k of ['POWER', 'LPH', 'BAR', 'GPH', 'PSI']) form.getTextField(k).setText(val(k.toLowerCase()));
+  // A Series G pump has a metal nameplate: its small label is the 33 x 13 mm one, and the usual small label stays blank.
+  const plate = isSeriesG(val('model'));
+  for (const n of plate ? ['2', '3'] : ['1', '2', '3']) { form.getTextField('MODEL ' + n).setText(val('model')); form.getTextField('SERIAL ' + n).setText(val('serial')); }
+  if (plate) {
+    pdf.getPage(0).drawRectangle({ x: 123, y: 533, width: 141, height: 61, color: PDFLib.rgb(1, 1, 1) });
+    nameplateLabel(pdf.getPage(0), await pdf.embedFont(PDFLib.StandardFonts.HelveticaBold), [{ words: ['PRODUCT', 'CODE'], value: val('model') }, ...(val('power') ? [{ words: ['POWER'], value: val('power') }] : [])]);
+  } else for (const k of ['POWER', 'LPH', 'BAR', 'GPH', 'PSI']) form.getTextField(k).setText(val(k.toLowerCase()));
   // A controller has no flow rate or pressure, so its small label leaves off the printed words for them (john 2026-12-30).
   if (isController(val('model')) && !['lph', 'bar', 'gph', 'psi'].some(k => val(k))) pdf.getPage(0).drawRectangle({ x: 128, y: 547.3, width: 108, height: 17.2, color: PDFLib.rgb(1, 1, 1) });
   const item = c.item != null ? val('item') : val('removed');
@@ -1511,6 +1651,10 @@ const actions = {
     if (!LABEL_KEYS.some(k => String(c[k] || '').trim())) return toast('Fill in the label first.');
     view.sheet = null; renderSheet();
     await printPages(current(), [c], true);
+  },
+  convPick: b => {
+    const t = current(), s = convAt(t), yes = b.dataset.v === 'yes';
+    t.conv.stacks[s.s][s.choose.set] = yes; stamp(t, `${s.text} ${yes ? s.choose.yes : s.choose.no}`); nextConv(t);
   },
   convYes: () => answer(true),
   convNo: () => answer(false),

@@ -11,6 +11,9 @@
   // A pump's drive: letters and 3 digits (AD851 of AD851-935SI or AD851634VI), or 4 before a dash (TD0951 of TD0951-566VI).
   const driveOf = s => (String(s || '').trim().toUpperCase().match(/^[A-Z]{1,3}\d{4}(?=-|$)|^[A-Z]{1,3}\d{3}/) || [''])[0];
 
+  // An LMI Series G pump of size 7 or 8 with its liquid end: size, speed, motor, liquid end and connection (SD83P7P).
+  const SERIES_G = /^SD([78])\d[A-Z](\w[A-Z])$/;
+
   // Group text pieces into visual rows, left to right. Emailed tickets draw some text twice in the same spot, a hidden
   // white copy first and the visible text over it, so only the last piece drawn at a spot is kept.
   function rows(items) {
@@ -209,21 +212,40 @@
   function parseProduction(pages) {
     const t = { type: 'Production', ...header(pages[0]), customer: '', customerId: '', billTo: '', shipTo: '', service: '', lines: [], products: [] };
     let cur = null; // a line's bin can land at the top of the next page
+    const builds = []; // the lines under each "Assembly:"
     for (const page of pages) {
       const head = page.find(i => clean(i.text) === 'To Pick');
       const top = head ? head.y + 8 : 190;
       for (const r of rows(page)) {
         if (r.y < top || r.y > 750 || SKIP.test(r.text)) continue;
+        const build = /^Assembly:\s*(\S.*)$/i.exec(r.text), who = /^Customer:\s*(\S.*)$/i.exec(r.text);
+        if (build) { cur = null; builds.push({ item: clean(build[1]), lines: [] }); continue; }
+        if (who) { t.customer = t.customer || clean(who[1]); continue; }
+        const serial = /^Serial Number:\s*(\S.*)$/i.exec(r.text);
+        if (serial && cur) { cur.serials = [...(cur.serials || []), clean(serial[1])]; continue; }
         const item = r.items.find(i => i.x > 262 && i.x < 292 && isItem(i.text));
         const qty = r.items.find(i => i.x > 175 && i.x < 240 && isQty(i.text));
-        if (item && qty) { cur = { item: clean(item.text), desc: '', bin: '', qty: toQty(qty.text) }; t.lines.push(cur); continue; }
+        if (item && qty) { cur = { item: clean(item.text), desc: '', bin: '', qty: toQty(qty.text) }; t.lines.push(cur); if (builds.length) builds[builds.length - 1].lines.push(cur); continue; }
         if (!cur) continue;
         const binLabel = r.items.find(i => /^BIN:?$/i.test(clean(i.text)));
         if (binLabel) { const b = r.items.find(i => i.x > binLabel.x + 5 && i.x < 430); addBin(cur, b && b.text, binQty(r)); continue; }
         addDesc(cur, r.items.filter(i => i.x >= 262 && i.x < 540).map(i => i.text).join(' '));
       }
     }
+    builds.forEach(b => seriesG(t, b));
     return t;
+  }
+
+  // A production order that puts another liquid end on an LMI Series G pump (john 2026-12-31, order 976114: SD83P7P and
+  // SD82P-LE make SD83P2P) is a conversion. The ticket has no line for the liquid end that comes off; the pump's number
+  // tells it: size 8, liquid end 7, connection P is SD87P-LE. The other builds stay a plain list of parts.
+  function seriesG(t, b) {
+    const up = l => l.item.toUpperCase(), lines = b.lines.filter(l => l.qty > 0);
+    const pump = lines.find(l => SERIES_G.test(up(l))), le = lines.find(l => /^SD[78]\w[A-Z]-LE$/.test(up(l)));
+    if (lines.length !== 2 || !pump || !le || !SERIES_G.test(b.item.toUpperCase()) || pump.qty !== le.qty) return;
+    const [, size, end] = SERIES_G.exec(up(pump));
+    for (const l of lines) { l.product = b.item; l.pi = t.products.length; }
+    t.products.push({ item: b.item, desc: '', qty: pump.qty, kind: 'conversion', returns: [{ item: `SD${size}${end}-LE`, desc: '', bin: '', qty: pump.qty }] });
   }
 
   function parsePages(pages) {
