@@ -187,7 +187,10 @@ input.binBlank:disabled { opacity: 1; }
 .stepCard.hasArt { display: grid; grid-template-columns: minmax(200px, 300px) minmax(0, 1fr); gap: 1.25rem; align-items: center; }
 .stepCard.bigArt { grid-template-columns: minmax(240px, 360px) minmax(0, 1fr); }
 .stepArt { background: #fff; border: 1px solid var(--line); border-radius: 12px; padding: .4rem; }
-.stepArt svg { display: block; width: 100%; height: auto; }
+.stepArt svg, .stepArt img { display: block; width: 100%; height: auto; }
+.stepArt img { border-radius: 8px; }
+.stopBox { border-color: #c33; }
+.stopBox button { margin-left: .5rem; }
 .stackLine { margin: .75rem 0 0; font: 600 1rem/1.35 var(--font-num); color: var(--muted); }
 .stackItems { list-style: none; margin: 0 0 1rem; padding: 0; display: grid; gap: .6rem; }
 .stackItems li { display: flex; flex-wrap: wrap; align-items: center; gap: .6rem 1rem; background: var(--surface); border: 1px solid var(--line); border-radius: 14px; padding: .75rem .9rem; }
